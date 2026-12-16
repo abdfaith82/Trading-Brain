@@ -1,6 +1,15 @@
 package com.abd.tradingbrain
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -72,11 +81,22 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TradingBrainApp() {
     val ctx = LocalContext.current
-    val state = remember { BrainState(ctx.applicationContext) }
+    val state = remember { BrainStore.get(ctx.applicationContext) }
     val scope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
     LaunchedEffect(Unit) {
+        if (state.backgroundEnabled && !state.serviceRunning) {
+            try {
+                startBrainService(ctx)
+            } catch (e: Exception) {
+                // يبقى المفتاح مفعّلًا؛ المحاولة التالية عند فتح التطبيق.
+            }
+        }
         while (true) {
             state.refresh()
             delay(30000L)
@@ -121,7 +141,7 @@ fun TradingBrainApp() {
                         Text(
                             text = "تنبيه صريح: هذا تداول ورقي تعليمي فقط. لا تنفيذ حقيقي في هذه النسخة، " +
                                 "لا مفاتيح منصات، ولا أرباح مضمونة. أرقام الفيديوهات التسويقية غير مثبتة، " +
-                                "وهذا التطبيق يقيس بدل أن يَعِد.",
+                                "وهذا التطبيق يقيس بدل أن يَعِد. مع تفعيل الخلفية يستمر القياس والتداول الورقي والشاشة مطفأة.",
                             fontSize = 13.sp,
                             color = Color(0xFFFDE68A),
                             modifier = Modifier.padding(12.dp)
@@ -203,6 +223,21 @@ fun TradingBrainApp() {
                             }
                         }
                     }
+
+                    BackgroundSection(
+                        state = state,
+                        onRequestNotificationPermission = {
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(
+                                    ctx, Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            }
+                        }
+                    )
 
                     SectionCard(title = "منحنى الرصيد الورقي") {
                         EquityCurve(points = state.equityHistory)
@@ -763,4 +798,133 @@ fun BodyCell(
         color = color,
         modifier = modifier
     )
+}
+
+@Composable
+fun BackgroundSection(state: BrainState, onRequestNotificationPermission: () -> Unit) {
+    val ctx = LocalContext.current
+    val powerManager = remember {
+        ctx.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager
+    }
+    var batteryExempt by remember {
+        mutableStateOf(powerManager.isIgnoringBatteryOptimizations(ctx.packageName))
+    }
+    SectionCard(title = "التشغيل في الخلفية") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "التشغيل في الخلفية",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextColor,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = state.backgroundEnabled,
+                onCheckedChange = { value ->
+                    state.setBackgroundEnabled(value)
+                    if (value) {
+                        onRequestNotificationPermission()
+                        try {
+                            startBrainService(ctx)
+                        } catch (e: Exception) {
+                            state.log(
+                                "الخدمة الأمامية",
+                                "تعذر بدء الخدمة الآن؛ ستُحاول مجددًا عند فتح التطبيق."
+                            )
+                            state.save()
+                        }
+                    } else {
+                        stopBrainService(ctx)
+                    }
+                }
+            )
+        }
+        Text(
+            text = if (state.serviceRunning) {
+                "الحالة: الخدمة تعمل الآن — تحديث كل ~60 ثانية في الخلفية، " +
+                    "وإغلاق المراكز عند الوقف أو الهدف أو الوقف الزمني حتى والشاشة مطفأة."
+            } else if (state.backgroundEnabled) {
+                "الحالة: المفتاح مفعّل لكن الخدمة ليست عاملة الآن؛ " +
+                    "قد يكون النظام أوقفها — افتح التطبيق أو أعد تفعيل المفتاح."
+            } else {
+                "الحالة: متوقفة — التحديث والتداول الورقي يعملان أثناء فتح التطبيق فقط."
+            },
+            fontSize = 13.sp,
+            color = if (state.serviceRunning) GreenColor else MutedColor
+        )
+        Text(
+            text = "يظهر إشعار ثابت بالرصيد والمراكز وآخر تحديث، وفيه زر إيقاف. " +
+                "بعد إعادة تشغيل الهاتف تحاول الخدمة العودة تلقائيًا إن كان المفتاح مفعّلًا؛ " +
+                "بعض الهواتف تمنع ذلك، وعندها يكفي فتح التطبيق مرة واحدة.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "إشعارات فتح/إغلاق المراكز",
+                fontSize = 14.sp,
+                color = TextColor,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = state.tradeNotifications,
+                onCheckedChange = { value -> state.setTradeNotifications(value) }
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        if (batteryExempt) {
+            Text(
+                text = "استثناء تحسين البطارية مفعّل لهذا التطبيق — جيد لاستمرار الخلفية.",
+                fontSize = 13.sp,
+                color = GreenColor
+            )
+        } else {
+            Text(
+                text = "على بعض الهواتف يقتل تحسين البطارية الخدمة بعد إطفاء الشاشة. " +
+                    "استثنِ التطبيق منه ليستمر العمل في الخلفية بثبات.",
+                fontSize = 12.sp,
+                color = AmberColor
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:" + ctx.packageName)
+                        )
+                        ctx.startActivity(intent)
+                    } catch (e: Exception) {
+                        try {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + ctx.packageName)
+                            )
+                            ctx.startActivity(fallback)
+                        } catch (e2: Exception) {
+                            // لا صفحة إعدادات متاحة؛ يبقى الشرح ظاهرًا.
+                        }
+                    }
+                    batteryExempt =
+                        powerManager.isIgnoringBatteryOptimizations(ctx.packageName)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = "استثناء التطبيق من تحسين البطارية")
+            }
+        }
+        Text(
+            text = "الثمن بصراحة: استهلاك بطارية وبيانات إضافي بسيط (جلب أسعار كل دقيقة)، " +
+                "وبعض شركات الهواتف قد توقف الخدمة رغم ذلك.",
+            fontSize = 11.sp,
+            color = MutedColor
+        )
+    }
 }

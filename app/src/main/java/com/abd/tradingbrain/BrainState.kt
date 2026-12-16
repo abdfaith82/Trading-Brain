@@ -15,6 +15,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import java.util.concurrent.atomic.AtomicBoolean
 
 // حالة التطبيق والتداول الورقي. كل التنفيذ هنا محاكاة محلية فقط.
 class BrainState(context: Context) {
@@ -41,6 +42,15 @@ class BrainState(context: Context) {
     var autoTrade by mutableStateOf(true)
     var killSwitch by mutableStateOf(false)
     var dailyHalted by mutableStateOf(false)
+    var backgroundEnabled by mutableStateOf(false)
+    var tradeNotifications by mutableStateOf(true)
+    var serviceRunning by mutableStateOf(false)
+
+    // تنبيهات فتح/إغلاق المراكز وحد الخسارة اليومي؛ الخدمة الأمامية تسجّل المستمع.
+    var eventListener: ((String, String) -> Unit)? = null
+
+    // قفل يمنع تحديثين متزامنين من الواجهة والخدمة فلا تتكرر الصفقات.
+    private val refreshGuard = AtomicBoolean(false)
 
     private var dayKey: String = todayKey()
     private var dayStartEquity: Double = 1000.0
@@ -48,6 +58,30 @@ class BrainState(context: Context) {
 
     init {
         load()
+        backgroundEnabled = prefs.getBoolean("background_enabled", false)
+        tradeNotifications = prefs.getBoolean("trade_notifications", true)
+    }
+
+    fun setBackgroundEnabled(value: Boolean) {
+        backgroundEnabled = value
+        prefs.edit().putBoolean("background_enabled", value).apply()
+        save()
+    }
+
+    fun setTradeNotifications(value: Boolean) {
+        tradeNotifications = value
+        prefs.edit().putBoolean("trade_notifications", value).apply()
+        save()
+    }
+
+    private fun notifyEvent(title: String, text: String) {
+        if (tradeNotifications) {
+            try {
+                eventListener?.invoke(title, text)
+            } catch (e: Exception) {
+                // فشل إشعار لا يعطّل المحرك.
+            }
+        }
     }
 
     private fun todayKey(): String {
@@ -89,7 +123,7 @@ class BrainState(context: Context) {
     }
 
     suspend fun refresh() {
-        if (loading) return
+        if (!refreshGuard.compareAndSet(false, true)) return
         loading = true
         try {
             val fetched = coroutineScope {
@@ -137,6 +171,7 @@ class BrainState(context: Context) {
             status = "حدث خطأ أثناء التحديث: ${e.message ?: "غير معروف"}. البيانات السابقة محفوظة."
         } finally {
             loading = false
+            refreshGuard.set(false)
         }
     }
 
@@ -157,6 +192,10 @@ class BrainState(context: Context) {
                 "مراقب الرصيد",
                 "توقف التداول الورقي لهذا اليوم: بلغ التراجع حد الخسارة اليومي 2% " +
                     "(${fmtMoney(equity())} مقابل بداية ${fmtMoney(dayStartEquity)})."
+            )
+            notifyEvent(
+                "توقف التداول الورقي اليوم",
+                "بلغ التراجع حد الخسارة اليومي 2% (${fmtMoney(equity())})."
             )
         }
     }
@@ -270,6 +309,7 @@ class BrainState(context: Context) {
             reason = reason
         )
         log("المنفّذ الورقي", "فتح مركز — $reason")
+        notifyEvent("فتح مركز ورقي $dirText ${sig.symbol}", reason)
         save()
         return true
     }
@@ -301,6 +341,10 @@ class BrainState(context: Context) {
             "أُغلق مركز $dirText ${pos.symbol} بسبب: $reason. " +
                 "دخول ${fmtPrice(pos.entryPrice)} ← خروج ${fmtPrice(exitExec)}، " +
                 "صافي بعد الرسوم والانزلاق ${fmtMoney(net)}."
+        )
+        notifyEvent(
+            "أُغلق مركز ورقي $dirText ${pos.symbol}",
+            "السبب: $reason — صافي بعد التكاليف ${fmtMoney(net)}"
         )
         equityHistory = (equityHistory + equity()).takeLast(1000)
         save()
@@ -419,6 +463,9 @@ class BrainState(context: Context) {
             root.put("dayKey", dayKey)
             root.put("dayStartEquity", dayStartEquity)
             root.put("lastEvaluatedCandleTime", lastEvaluatedCandleTime)
+            root.put("lastUpdate", lastUpdate)
+            root.put("backgroundEnabled", backgroundEnabled)
+            root.put("tradeNotifications", tradeNotifications)
             val posArr = JSONArray()
             for (pos in positions) {
                 val obj = JSONObject()
@@ -463,7 +510,11 @@ class BrainState(context: Context) {
             val histArr = JSONArray()
             for (value in equityHistory) histArr.put(value)
             root.put("equityHistory", histArr)
-            prefs.edit().putString("state_json", root.toString()).apply()
+            prefs.edit()
+                .putString("state_json", root.toString())
+                .putBoolean("background_enabled", backgroundEnabled)
+                .putBoolean("trade_notifications", tradeNotifications)
+                .apply()
         } catch (e: Exception) {
             // فشل الحفظ لا يجب أن يعطّل التطبيق؛ الحالة تبقى في الذاكرة.
         }
@@ -483,6 +534,7 @@ class BrainState(context: Context) {
             dayKey = root.optString("dayKey", todayKey())
             dayStartEquity = root.optDouble("dayStartEquity", 1000.0)
             lastEvaluatedCandleTime = root.optLong("lastEvaluatedCandleTime", 0L)
+            lastUpdate = root.optLong("lastUpdate", 0L)
             val posArr = root.optJSONArray("positions") ?: JSONArray()
             val loadedPositions = ArrayList<Position>()
             for (i in 0 until posArr.length()) {
@@ -567,4 +619,26 @@ fun fmtPrice(value: Double): String {
 fun fmtTime(timeMs: Long): String {
     if (timeMs <= 0L) return "—"
     return SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(timeMs))
+}
+
+// نسخة واحدة مشتركة من الحالة بين الواجهة والخدمة الأمامية في نفس العملية،
+// حتى لا تعمل نسختان وتتكرر الصفقات أو تتعارض الكتابة على نفس الحفظ.
+object BrainStore {
+    @Volatile
+    private var instance: BrainState? = null
+
+    fun get(context: Context): BrainState {
+        val existing = instance
+        if (existing != null) return existing
+        return synchronized(this) {
+            val again = instance
+            if (again != null) {
+                again
+            } else {
+                val created = BrainState(context.applicationContext)
+                instance = created
+                created
+            }
+        }
+    }
 }
