@@ -1,0 +1,766 @@
+package com.abd.tradingbrain
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
+
+private val BgColor = Color(0xFF0B1220)
+private val CardColor = Color(0xFF16213A)
+private val AccentColor = Color(0xFF2DD4BF)
+private val AmberColor = Color(0xFFF59E0B)
+private val RedColor = Color(0xFFEF4444)
+private val GreenColor = Color(0xFF22C55E)
+private val TextColor = Color(0xFFE5EDF7)
+private val MutedColor = Color(0xFF93A4BC)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            TradingBrainApp()
+        }
+    }
+}
+
+@Composable
+fun TradingBrainApp() {
+    val ctx = LocalContext.current
+    val state = remember { BrainState(ctx.applicationContext) }
+    val scope = rememberCoroutineScope()
+    var confirmReset by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            state.refresh()
+            delay(30000L)
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = AccentColor,
+            background = BgColor,
+            surface = CardColor,
+            onBackground = TextColor,
+            onSurface = TextColor
+        )
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Surface(modifier = Modifier.fillMaxSize(), color = BgColor) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "عقل التداول — Trading Brain",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextColor
+                    )
+                    Text(
+                        text = "لوحة وكلاء للتداول الورقي: Lead-Lag + احتمال عادل + وكيل رفض + سجل تدقيق",
+                        fontSize = 13.sp,
+                        color = MutedColor
+                    )
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A10)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "تنبيه صريح: هذا تداول ورقي تعليمي فقط. لا تنفيذ حقيقي في هذه النسخة، " +
+                                "لا مفاتيح منصات، ولا أرباح مضمونة. أرقام الفيديوهات التسويقية غير مثبتة، " +
+                                "وهذا التطبيق يقيس بدل أن يَعِد.",
+                            fontSize = 13.sp,
+                            color = Color(0xFFFDE68A),
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    SectionCard(title = "الحالة والرصيد الورقي") {
+                        Text(text = state.status, fontSize = 13.sp, color = MutedColor)
+                        Text(
+                            text = "آخر تحديث: ${fmtTime(state.lastUpdate)}" +
+                                if (state.loading) " — جارٍ التحديث…" else "",
+                            fontSize = 12.sp,
+                            color = MutedColor
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            StatBox(
+                                label = "الرصيد الورقي",
+                                value = fmtMoney(state.equity()),
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatBox(
+                                label = "غير محقق",
+                                value = fmtMoney(state.unrealized()),
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatBox(
+                                label = "مراكز مفتوحة",
+                                value = "${state.positions.size} / 3",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (state.killSwitch) {
+                            Text(
+                                text = "زر الإيقاف الفوري مفعّل — لا صفقات جديدة.",
+                                fontSize = 13.sp,
+                                color = RedColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (state.dailyHalted) {
+                            Text(
+                                text = "حد الخسارة اليومي 2% أوقف التداول لهذا اليوم.",
+                                fontSize = 13.sp,
+                                color = AmberColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { scope.launch { state.refresh() } },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(text = "تحديث الآن")
+                            }
+                            if (state.killSwitch) {
+                                Button(
+                                    onClick = { state.resumeAfterKill() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = GreenColor),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(text = "استئناف التداول")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { state.killNow() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = RedColor),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(text = "إيقاف فوري وإغلاق الكل")
+                                }
+                            }
+                        }
+                    }
+
+                    SectionCard(title = "منحنى الرصيد الورقي") {
+                        EquityCurve(points = state.equityHistory)
+                        Text(
+                            text = "يبدأ من 1000$ ويُحدَّث مع كل تحديث وإغلاق، بعد الرسوم والانزلاق.",
+                            fontSize = 12.sp,
+                            color = MutedColor
+                        )
+                    }
+
+                    PricesSection(state = state)
+                    LeadLagSection(state = state)
+                    FairSection(state = state)
+                    AgentsSection(state = state)
+                    PositionsSection(state = state)
+                    SettingsSection(state = state)
+                    StatsSection(state = state)
+
+                    SectionCard(title = "الاختبار الرجعي (Backtest)") {
+                        Text(
+                            text = "يشغّل نفس قواعد المحرك والعتبات والتكاليف على الشموع المحمّلة، " +
+                                "منفصلًا تمامًا عن التداول الورقي الحي.",
+                            fontSize = 13.sp,
+                            color = MutedColor
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { scope.launch { state.runBacktest() } },
+                            enabled = !state.backtestRunning,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(text = if (state.backtestRunning) "جارٍ الاختبار…" else "تشغيل الاختبار الرجعي")
+                        }
+                        val result = state.backtestResult
+                        if (result != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "صفقات: ${result.trades} — فوز: ${result.wins} " +
+                                    "(${fmtNum(result.winRate, 1)}%) — صافي: ${fmtMoney(result.netPnl)}",
+                                fontSize = 14.sp,
+                                color = TextColor
+                            )
+                            Text(
+                                text = "رصيد نهائي افتراضي: ${fmtMoney(result.finalEquity)} — " +
+                                    "عائد متوقع/صفقة: ${fmtMoney(result.expectancy)} — " +
+                                    "أقصى تراجع: ${fmtNum(result.maxDrawdownPct, 2)}%",
+                                fontSize = 13.sp,
+                                color = MutedColor
+                            )
+                            Text(text = result.note, fontSize = 12.sp, color = AmberColor)
+                        }
+                    }
+
+                    AuditSection(state = state)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "سجل تدقيق عقل التداول")
+                                    putExtra(Intent.EXTRA_TEXT, state.auditText())
+                                }
+                                ctx.startActivity(Intent.createChooser(intent, "مشاركة سجل التدقيق"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(text = "مشاركة سجل التدقيق")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (confirmReset) {
+                                    state.resetPaper()
+                                    confirmReset = false
+                                } else {
+                                    confirmReset = true
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(text = if (confirmReset) "تأكيد إعادة التعيين؟" else "إعادة تعيين 1000$")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardColor),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = title,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = AccentColor
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+fun StatBox(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .background(Color(0xFF0F1B30), RoundedCornerShape(10.dp))
+            .padding(10.dp)
+    ) {
+        Text(text = label, fontSize = 11.sp, color = MutedColor)
+        Text(text = value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextColor)
+    }
+}
+
+@Composable
+fun EquityCurve(points: List<Double>) {
+    if (points.size < 2) {
+        Text(
+            text = "بانتظار نقاط كافية لرسم المنحنى (يتجمع مع التحديثات).",
+            fontSize = 13.sp,
+            color = MutedColor
+        )
+        return
+    }
+    val minValue = points.minOrNull() ?: 1000.0
+    val maxValue = points.maxOrNull() ?: 1000.0
+    val range = max(1.0, maxValue - minValue)
+    val rising = points.last() >= points.first()
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(140.dp)
+            .background(Color(0xFF0F1B30), RoundedCornerShape(10.dp))
+            .padding(8.dp)
+    ) {
+        val stepX = if (points.size > 1) size.width / (points.size - 1) else size.width
+        var previous: Offset? = null
+        for (index in points.indices) {
+            val x = stepX * index
+            val fraction = ((points[index] - minValue) / range).toFloat()
+            val y = size.height - fraction * size.height
+            val current = Offset(x, y)
+            val prev = previous
+            if (prev != null) {
+                drawLine(
+                    color = if (rising) GreenColor else RedColor,
+                    start = prev,
+                    end = current,
+                    strokeWidth = 3f
+                )
+            }
+            previous = current
+        }
+    }
+    Text(
+        text = "الأدنى ${fmtMoney(minValue)} — الأعلى ${fmtMoney(maxValue)} — الحالي ${fmtMoney(points.last())}",
+        fontSize = 12.sp,
+        color = MutedColor
+    )
+}
+
+@Composable
+fun PricesSection(state: BrainState) {
+    SectionCard(title = "الأسعار الحية (USDT)") {
+        if (state.candles.isEmpty()) {
+            Text(text = "لا أسعار بعد — بانتظار أول تحديث ناجح.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        for (sym in SYMBOLS) {
+            val list = state.candles[sym] ?: continue
+            if (list.isEmpty()) continue
+            val price = list.last().close
+            val hourAgo = list[max(0, list.size - 61)].close
+            val changePct = if (hourAgo > 0.0) (price / hourAgo - 1.0) * 100.0 else 0.0
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = sym,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextColor,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = fmtPrice(price),
+                    fontSize = 14.sp,
+                    color = TextColor,
+                    modifier = Modifier.weight(1.4f)
+                )
+                Text(
+                    text = "${if (changePct >= 0.0) "+" else ""}${fmtNum(changePct, 2)}% / ساعة",
+                    fontSize = 13.sp,
+                    color = if (changePct >= 0.0) GreenColor else RedColor,
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+        }
+        Text(
+            text = "المصدر: Binance Vision العام بلا مفتاح، شموع دقيقة. عند فشل الشبكة تبقى آخر أسعار معروضة.",
+            fontSize = 11.sp,
+            color = MutedColor
+        )
+    }
+}
+
+@Composable
+fun LeadLagSection(state: BrainState) {
+    SectionCard(title = "محرك Lead-Lag — BTC يقود والبدائل تلحق") {
+        Text(
+            text = "ρ الارتباط، β البيتا، k* أفضل تأخر بالدقائق (بيانات دقيقة)، " +
+                "والحافة بعد خصم الحركة الحاصلة وتكاليف 14bp ذهابًا وإيابًا.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (state.signals.isEmpty()) {
+            Text(text = "بانتظار بيانات كافية لحساب الارتباط.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            HeaderCell(text = "العملة", modifier = Modifier.weight(1f))
+            HeaderCell(text = "ρ", modifier = Modifier.weight(0.8f))
+            HeaderCell(text = "β", modifier = Modifier.weight(0.8f))
+            HeaderCell(text = "k*", modifier = Modifier.weight(0.6f))
+            HeaderCell(text = "حافة bp", modifier = Modifier.weight(1f))
+            HeaderCell(text = "اتجاه", modifier = Modifier.weight(1f))
+        }
+        for (sig in state.signals) {
+            val dirText = when {
+                sig.direction > 0 -> "شراء"
+                sig.direction < 0 -> "بيع ورقي"
+                else -> "—"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+            ) {
+                BodyCell(text = sig.symbol, modifier = Modifier.weight(1f), bold = true)
+                BodyCell(text = fmtNum(sig.corr, 2), modifier = Modifier.weight(0.8f))
+                BodyCell(text = fmtNum(sig.beta, 2), modifier = Modifier.weight(0.8f))
+                BodyCell(text = "${sig.lagMin}د", modifier = Modifier.weight(0.6f))
+                BodyCell(
+                    text = fmtNum(sig.edgeBp, 1),
+                    modifier = Modifier.weight(1f),
+                    color = if (sig.edgeBp >= state.edgeThresholdBp) GreenColor else MutedColor
+                )
+                BodyCell(text = dirText, modifier = Modifier.weight(1f))
+            }
+        }
+        val impulse = state.signals.firstOrNull()?.impulseBp ?: 0.0
+        Text(
+            text = "نبضة BTC الأخيرة: ${fmtNum(impulse, 1)}bp. عتبة الارتباط ${fmtNum(state.corrThreshold, 2)} " +
+                "وعتبة الحافة ${fmtNum(state.edgeThresholdBp, 1)}bp من الإعدادات.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+    }
+}
+
+@Composable
+fun FairSection(state: BrainState) {
+    SectionCard(title = "محرك الاحتمال العادل — تقدير لا سعر سوق") {
+        Text(
+            text = "نموذج لوجستي: زخم 5/15 دقيقة مخفّضًا مقسومًا على التقلب المتوقع. " +
+                "الحافة مقابل مرجع 50%. هذا ليس سعر Polymarket ولا توقع مضمون.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        val rows = Engine.fairRows(state.candles)
+        if (rows.isEmpty()) {
+            Text(text = "بانتظار البيانات.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            HeaderCell(text = "العملة", modifier = Modifier.weight(1f))
+            HeaderCell(text = "صعود 5د", modifier = Modifier.weight(1f))
+            HeaderCell(text = "صعود 15د", modifier = Modifier.weight(1f))
+            HeaderCell(text = "حافة 5د", modifier = Modifier.weight(1f))
+        }
+        for (row in rows) {
+            val edgePp = (row.p5 - 0.5) * 100.0
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+            ) {
+                BodyCell(text = row.symbol, modifier = Modifier.weight(1f), bold = true)
+                BodyCell(text = "${fmtNum(row.p5 * 100.0, 0)}%", modifier = Modifier.weight(1f))
+                BodyCell(text = "${fmtNum(row.p15 * 100.0, 0)}%", modifier = Modifier.weight(1f))
+                BodyCell(
+                    text = "${if (edgePp >= 0.0) "+" else ""}${fmtNum(edgePp, 1)}pp",
+                    modifier = Modifier.weight(1f),
+                    color = if (abs(edgePp) >= 3.0) AmberColor else MutedColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AgentsSection(state: BrainState) {
+    SectionCard(title = "خط الوكلاء") {
+        Text(text = state.pipelineSummary, fontSize = 13.sp, color = TextColor)
+        Spacer(modifier = Modifier.height(8.dp))
+        AgentRow(name = "1) الماسح", desc = "يرصد نبضة BTC والفرص المرشحة، لا يتداول أبدًا.")
+        AgentRow(name = "2) فاحص المخاطر", desc = "ارتباط، تقلب مفرط، بيانات قديمة، حد المراكز.")
+        AgentRow(name = "3) وكيل الرفض", desc = "يرفض أي صفقة دون عتبات الحافة والارتباط والاحتمال العادل، مع سبب مكتوب.")
+        AgentRow(name = "4) محدّد الحجم", desc = "مخاطرة ${fmtNum(state.riskPct, 2)}% للصفقة، سقف مركز 25%، بلا رافعة.")
+        AgentRow(name = "5) المنفّذ الورقي", desc = "يفتح/يغلق محاكاة فقط، برسوم 0.05% وانزلاق 0.02% لكل جهة.")
+        AgentRow(name = "6) المسجّل", desc = "يكتب سبب كل دخول وخروج ورفض في سجل التدقيق.")
+        AgentRow(name = "7) مراقب الرصيد", desc = "حد خسارة يومي 2% وزر إيقاف فوري يغلق الكل.")
+    }
+}
+
+@Composable
+fun AgentRow(name: String, desc: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    ) {
+        Text(
+            text = name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = AccentColor,
+            modifier = Modifier.weight(1.1f)
+        )
+        Text(
+            text = desc,
+            fontSize = 12.sp,
+            color = MutedColor,
+            modifier = Modifier.weight(2.2f)
+        )
+    }
+}
+
+@Composable
+fun PositionsSection(state: BrainState) {
+    SectionCard(title = "المراكز الورقية المفتوحة") {
+        if (state.positions.isEmpty()) {
+            Text(
+                text = "لا مراكز مفتوحة. وكيل الرفض يمنع الصفقات الضعيفة بدل ملء الشاشة بالحركة.",
+                fontSize = 13.sp,
+                color = MutedColor
+            )
+            return@SectionCard
+        }
+        for (pos in state.positions) {
+            val price = state.latestPrice(pos.symbol) ?: pos.entryPrice
+            val pnl = pos.direction * (price - pos.entryPrice) * pos.qty
+            val dirText = if (pos.direction > 0) "شراء" else "بيع ورقي"
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0F1B30), RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "$dirText ${pos.symbol} — حجم ${fmtMoney(pos.notional)} — " +
+                        "ربح/خسارة غير محقق ${fmtMoney(pnl)}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (pnl >= 0.0) GreenColor else RedColor
+                )
+                Text(
+                    text = "دخول ${fmtPrice(pos.entryPrice)} — حالي ${fmtPrice(price)} — " +
+                        "وقف ${fmtPrice(pos.stopPrice)} — هدف ${fmtPrice(pos.takePrice)} — " +
+                        "انتهاء زمني ${fmtTime(pos.expiryTime)}",
+                    fontSize = 12.sp,
+                    color = MutedColor
+                )
+                Text(text = pos.reason, fontSize = 12.sp, color = MutedColor)
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(onClick = { state.closeManually(pos) }) {
+                    Text(text = "إغلاق يدوي الآن")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+fun SettingsSection(state: BrainState) {
+    SectionCard(title = "الإعدادات") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "التداول الورقي التلقائي",
+                fontSize = 14.sp,
+                color = TextColor,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = state.autoTrade,
+                onCheckedChange = { value ->
+                    state.autoTrade = value
+                    state.save()
+                }
+            )
+        }
+        Text(
+            text = "عتبة الارتباط ρ: ${fmtNum(state.corrThreshold, 2)}",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Slider(
+            value = state.corrThreshold.toFloat(),
+            onValueChange = { state.corrThreshold = it.toDouble() },
+            onValueChangeFinished = { state.updateSettings() },
+            valueRange = 0.30f..0.90f
+        )
+        Text(
+            text = "عتبة الحافة بعد التكاليف: ${fmtNum(state.edgeThresholdBp, 1)}bp",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Slider(
+            value = state.edgeThresholdBp.toFloat(),
+            onValueChange = { state.edgeThresholdBp = it.toDouble() },
+            onValueChangeFinished = { state.updateSettings() },
+            valueRange = 0f..30f
+        )
+        Text(
+            text = "المخاطرة للصفقة: ${fmtNum(state.riskPct, 2)}% (حد أقصى صارم 2%)",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Slider(
+            value = state.riskPct.toFloat(),
+            onValueChange = { state.riskPct = it.toDouble() },
+            onValueChangeFinished = { state.updateSettings() },
+            valueRange = 0.1f..2.0f
+        )
+        Text(
+            text = "رفع العتبات يعني صفقات أقل ورفضًا أكثر — وهذا مقصود.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+    }
+}
+
+@Composable
+fun StatsSection(state: BrainState) {
+    SectionCard(title = "إحصاءات صادقة بعد التكاليف") {
+        val trades = state.closed.size
+        val wins = state.closed.count { it.netPnl > 0.0 }
+        val net = state.closed.sumOf { it.netPnl }
+        val winRate = if (trades == 0) 0.0 else wins * 100.0 / trades
+        val expectancy = if (trades == 0) 0.0 else net / trades
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatBox(label = "صفقات مغلقة", value = "$trades", modifier = Modifier.weight(1f))
+            StatBox(
+                label = "نسبة الفوز",
+                value = "${fmtNum(winRate, 1)}%",
+                modifier = Modifier.weight(1f)
+            )
+            StatBox(
+                label = "صافي الربح/الخسارة",
+                value = fmtMoney(net),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatBox(
+                label = "عائد متوقع/صفقة",
+                value = fmtMoney(expectancy),
+                modifier = Modifier.weight(1f)
+            )
+            StatBox(
+                label = "أقصى تراجع",
+                value = "${fmtNum(state.maxDrawdownPct(), 2)}%",
+                modifier = Modifier.weight(1f)
+            )
+            StatBox(
+                label = "سيولة ورقية متاحة",
+                value = fmtMoney(state.cashAvailable()),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (trades < 30) {
+            Text(
+                text = "تنبيه إحصائي: أقل من 30 صفقة مغلقة لا يثبت أي حافة، مهما بدت النسبة جميلة.",
+                fontSize = 12.sp,
+                color = AmberColor
+            )
+        }
+    }
+}
+
+@Composable
+fun AuditSection(state: BrainState) {
+    SectionCard(title = "سجل التدقيق — سبب كل قرار") {
+        if (state.audit.isEmpty()) {
+            Text(text = "السجل فارغ بعد؛ سيظهر أول قرار مع أول تحديث.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        for (entry in state.audit.takeLast(60).reversed()) {
+            Text(
+                text = "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}",
+                fontSize = 12.sp,
+                color = MutedColor,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun HeaderCell(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        color = MutedColor,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun BodyCell(
+    text: String,
+    modifier: Modifier = Modifier,
+    bold: Boolean = false,
+    color: Color = TextColor
+) {
+    Text(
+        text = text,
+        fontSize = 13.sp,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        color = color,
+        modifier = modifier
+    )
+}
