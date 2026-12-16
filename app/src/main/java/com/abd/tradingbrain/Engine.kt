@@ -110,22 +110,60 @@ internal data class SimPosition(
 )
 
 object MarketData {
-    // مصدر عام بلا مفتاح، اختُبر حيًا قبل البناء؛ مضيف احتياطي ثانٍ.
-    private val hosts = listOf("data-api.binance.vision", "api.binance.com")
-
+    // مصدر عام بلا مفتاح اختُبر حيًا قبل البناء: Binance Vision أساسي،
+    // وCoinbase Exchange احتياطي (api.binance.com أعاد 451 عند الاختبار).
     fun fetchCandles(symbol: String, limit: Int = 180): List<Candle> {
-        var lastError: Exception? = null
-        for (host in hosts) {
+        try {
+            return fetchBinanceVision(symbol, limit)
+        } catch (primary: Exception) {
             try {
-                return fetchFrom(host, symbol, limit)
-            } catch (e: Exception) {
-                lastError = e
+                return fetchCoinbase(symbol, limit)
+            } catch (fallback: Exception) {
+                throw IllegalStateException(
+                    "فشل المصدران: Binance Vision (${primary.message}) وCoinbase (${fallback.message})"
+                )
             }
         }
-        throw lastError ?: IllegalStateException("تعذر جلب البيانات")
     }
 
-    private fun fetchFrom(host: String, symbol: String, limit: Int): List<Candle> {
+    private fun fetchCoinbase(symbol: String, limit: Int): List<Candle> {
+        // صيغة Coinbase: [timeSec, low, high, open, close, volume] تنازليًا.
+        val url = URL("https://api.exchange.coinbase.com/products/$symbol-USD/candles?granularity=60")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", "TradingBrain/1.0 (paper trading, educational)")
+        conn.setRequestProperty("Accept", "application/json")
+        try {
+            val code = conn.responseCode
+            if (code != 200) throw IllegalStateException("HTTP $code من Coinbase")
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONArray(body)
+            val out = ArrayList<Candle>()
+            for (i in 0 until arr.length()) {
+                val row = arr.getJSONArray(i)
+                out.add(
+                    Candle(
+                        time = row.getLong(0) * 1000L,
+                        open = row.getDouble(3),
+                        high = row.getDouble(2),
+                        low = row.getDouble(1),
+                        close = row.getDouble(4),
+                        volume = row.getDouble(5)
+                    )
+                )
+            }
+            val sorted = out.sortedBy { it.time }.takeLast(limit)
+            if (sorted.size < 30) throw IllegalStateException("شموع Coinbase غير كافية لـ $symbol")
+            return sorted
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchBinanceVision(symbol: String, limit: Int): List<Candle> {
+        val host = "data-api.binance.vision"
         val url = URL("https://$host/api/v3/klines?symbol=${symbol}USDT&interval=1m&limit=$limit")
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 8000

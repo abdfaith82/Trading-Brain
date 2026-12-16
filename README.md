@@ -11,7 +11,7 @@
 رصيد ورقي 1000$، مخاطرة افتراضية 0.5% للصفقة (حد أقصى صارم 2%)، حد خسارة يومي 2%، زر إيقاف فوري يغلق المراكز، وقف خسارة وجني ربح ووقف زمني 15 دقيقة، بلا رافعة.
 
 ## مصدر البيانات
-Binance Vision العام بلا مفتاح (`data-api.binance.vision`) لشموع دقيقة BTC/ETH/SOL/AVAX/LINK/DOGE/SUI مقابل USDT، مع مضيف احتياطي `api.binance.com`. عند فشل الشبكة تبقى البيانات السابقة مع رسالة واضحة.
+Binance Vision العام بلا مفتاح (`data-api.binance.vision`) لشموع دقيقة BTC/ETH/SOL/AVAX/LINK/DOGE/SUI مقابل USDT، مع احتياطي Coinbase Exchange (`api.exchange.coinbase.com`، مقابل USD) — كلاهما اختُبر حيًا للعملات السبع؛ `api.binance.com` أعاد 451 عند الاختبار فلم يُستخدم. عند فشل الشبكة تبقى البيانات السابقة مع رسالة واضحة.
 
 ## البناء
 GitHub Actions فقط: دفع إلى `main` يبني `Trading-Brain.apk` ويرفعه كـ artifact.

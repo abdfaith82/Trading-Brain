@@ -119,7 +119,7 @@ class BrainState(context: Context) {
             signals = Engine.analyze(merged)
             lastUpdate = System.currentTimeMillis()
             status = if (ok.size == SYMBOLS.size) {
-                "متصل — بيانات حية عامة من Binance Vision (بلا مفتاح)."
+                "متصل — بيانات حية عامة (Binance Vision، واحتياطي Coinbase) بلا مفتاح."
             } else {
                 "اتصال جزئي: وصلت ${ok.size} من ${SYMBOLS.size} عملات؛ الباقي من البيانات السابقة."
             }

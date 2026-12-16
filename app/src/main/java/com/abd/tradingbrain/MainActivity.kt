@@ -416,7 +416,7 @@ fun PricesSection(state: BrainState) {
             }
         }
         Text(
-            text = "المصدر: Binance Vision العام بلا مفتاح، شموع دقيقة. عند فشل الشبكة تبقى آخر أسعار معروضة.",
+            text = "المصدر: Binance Vision العام بلا مفتاح (واحتياطي Coinbase)، شموع دقيقة. عند فشل الشبكة تبقى آخر أسعار معروضة.",
             fontSize = 11.sp,
             color = MutedColor
         )
