@@ -62,13 +62,13 @@ class BrainState(context: Context) {
         tradeNotifications = prefs.getBoolean("trade_notifications", true)
     }
 
-    fun setBackgroundEnabled(value: Boolean) {
+    fun updateBackgroundEnabled(value: Boolean) {
         backgroundEnabled = value
         prefs.edit().putBoolean("background_enabled", value).apply()
         save()
     }
 
-    fun setTradeNotifications(value: Boolean) {
+    fun updateTradeNotifications(value: Boolean) {
         tradeNotifications = value
         prefs.edit().putBoolean("trade_notifications", value).apply()
         save()

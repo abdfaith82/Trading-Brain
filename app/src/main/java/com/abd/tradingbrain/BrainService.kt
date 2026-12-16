@@ -50,7 +50,7 @@ class BrainService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            state.setBackgroundEnabled(false)
+            state.updateBackgroundEnabled(false)
             state.log("الخدمة الأمامية", "أُوقف التشغيل في الخلفية من الإشعار.")
             state.save()
             stopSelf()

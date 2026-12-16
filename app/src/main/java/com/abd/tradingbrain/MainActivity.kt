@@ -824,7 +824,7 @@ fun BackgroundSection(state: BrainState, onRequestNotificationPermission: () -> 
             Switch(
                 checked = state.backgroundEnabled,
                 onCheckedChange = { value ->
-                    state.setBackgroundEnabled(value)
+                    state.updateBackgroundEnabled(value)
                     if (value) {
                         onRequestNotificationPermission()
                         try {
@@ -875,7 +875,7 @@ fun BackgroundSection(state: BrainState, onRequestNotificationPermission: () -> 
             )
             Switch(
                 checked = state.tradeNotifications,
-                onCheckedChange = { value -> state.setTradeNotifications(value) }
+                onCheckedChange = { value -> state.updateTradeNotifications(value) }
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
