@@ -53,6 +53,7 @@ data class FairRow(
 )
 
 data class Position(
+    val engine: String = "Lead-Lag",
     val symbol: String,
     val direction: Int,
     val entryPrice: Double,
@@ -67,6 +68,7 @@ data class Position(
 )
 
 data class ClosedTrade(
+    val engine: String = "Lead-Lag",
     val symbol: String,
     val direction: Int,
     val entryPrice: Double,
@@ -82,6 +84,18 @@ data class AuditEntry(
     val time: Long,
     val agent: String,
     val text: String
+)
+
+data class TrendSignal(
+    val symbol: String,
+    val price: Double,
+    val direction: Int,
+    val rocPct: Double,
+    val emaFast: Double,
+    val emaSlow: Double,
+    val atrPct: Double,
+    val stopPct: Double,
+    val candleTime: Long
 )
 
 data class BacktestResult(
@@ -113,11 +127,25 @@ object MarketData {
     // مصدر عام بلا مفتاح اختُبر حيًا قبل البناء: Binance Vision أساسي،
     // وCoinbase Exchange احتياطي (api.binance.com أعاد 451 عند الاختبار).
     fun fetchCandles(symbol: String, limit: Int = 180): List<Candle> {
+        return fetchCandlesInterval(symbol, "1m", limit)
+    }
+
+    // شموع مغلقة فقط: آخر شمعة في رد المنصة هي الشمعة الجارية غير المكتملة،
+    // وتقييم الإشارة عليها كان عيب v1.1 الجذري (نبضة جزئية تُقيَّم مرة واحدة
+    // عند بدء الدقيقة ثم لا يُعاد تقييمها عند إغلاقها).
+    private fun closedOnly(candles: List<Candle>, intervalMs: Long): List<Candle> {
+        val now = System.currentTimeMillis()
+        val closed = candles.filter { it.time + intervalMs <= now }
+        return if (closed.size >= 30) closed else candles.dropLast(1)
+    }
+
+    fun fetchCandlesInterval(symbol: String, interval: String, limit: Int): List<Candle> {
+        val intervalMs = if (interval == "15m") 15 * 60_000L else 60_000L
         try {
-            return fetchBinanceVision(symbol, limit)
+            return closedOnly(fetchBinanceVision(symbol, limit, interval), intervalMs)
         } catch (primary: Exception) {
             try {
-                return fetchCoinbase(symbol, limit)
+                return closedOnly(fetchCoinbase(symbol, limit, interval), intervalMs)
             } catch (fallback: Exception) {
                 throw IllegalStateException(
                     "فشل المصدران: Binance Vision (${primary.message}) وCoinbase (${fallback.message})"
@@ -126,14 +154,62 @@ object MarketData {
         }
     }
 
-    private fun fetchCoinbase(symbol: String, limit: Int): List<Candle> {
+    // تاريخ أطول للاختبار الرجعي بترقيم صفحات Binance Vision (1000/طلب).
+    fun fetchHistory(symbol: String, days: Int = 3): List<Candle> {
+        val endMs = System.currentTimeMillis()
+        var cur = endMs - days * 86_400_000L
+        val out = ArrayList<Candle>()
+        while (cur < endMs) {
+            val url = URL(
+                "https://data-api.binance.vision/api/v3/klines?symbol=${symbol}USDT" +
+                    "&interval=1m&startTime=$cur&endTime=$endMs&limit=1000"
+            )
+            val conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
+            conn.setRequestProperty("Accept", "application/json")
+            try {
+                val code = conn.responseCode
+                if (code != 200) throw IllegalStateException("HTTP $code من Binance Vision")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONArray(body)
+                if (arr.length() == 0) break
+                for (i in 0 until arr.length()) {
+                    val row = arr.getJSONArray(i)
+                    out.add(
+                        Candle(
+                            time = row.getLong(0),
+                            open = row.getString(1).toDouble(),
+                            high = row.getString(2).toDouble(),
+                            low = row.getString(3).toDouble(),
+                            close = row.getString(4).toDouble(),
+                            volume = row.getString(5).toDouble()
+                        )
+                    )
+                }
+                cur = out.last().time + 60_000L
+                if (arr.length() < 1000) break
+                Thread.sleep(200L) // تجنب حد وزن Binance (HTTP 418)
+            } finally {
+                conn.disconnect()
+            }
+        }
+        val closed = closedOnly(out.distinctBy { it.time }.sortedBy { it.time }, 60_000L)
+        if (closed.size < 90) throw IllegalStateException("تاريخ غير كافٍ لـ $symbol")
+        return closed
+    }
+
+    private fun fetchCoinbase(symbol: String, limit: Int, interval: String = "1m"): List<Candle> {
         // صيغة Coinbase: [timeSec, low, high, open, close, volume] تنازليًا.
-        val url = URL("https://api.exchange.coinbase.com/products/$symbol-USD/candles?granularity=60")
+        val granularity = if (interval == "15m") 900 else 60
+        val url = URL("https://api.exchange.coinbase.com/products/$symbol-USD/candles?granularity=$granularity")
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
         conn.requestMethod = "GET"
-        conn.setRequestProperty("User-Agent", "TradingBrain/1.0 (paper trading, educational)")
+        conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -162,14 +238,14 @@ object MarketData {
         }
     }
 
-    private fun fetchBinanceVision(symbol: String, limit: Int): List<Candle> {
+    private fun fetchBinanceVision(symbol: String, limit: Int, interval: String = "1m"): List<Candle> {
         val host = "data-api.binance.vision"
-        val url = URL("https://$host/api/v3/klines?symbol=${symbol}USDT&interval=1m&limit=$limit")
+        val url = URL("https://$host/api/v3/klines?symbol=${symbol}USDT&interval=$interval&limit=$limit")
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
         conn.requestMethod = "GET"
-        conn.setRequestProperty("User-Agent", "TradingBrain/1.0 (paper trading, educational)")
+        conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -406,7 +482,7 @@ object Engine {
             val sliced = HashMap<String, List<Candle>>()
             for (sym in SYMBOLS) {
                 val list = candles[sym] ?: continue
-                sliced[sym] = list.take(i + 1)
+                sliced[sym] = list.subList(max(0, i - 199), i + 1)
             }
             val signals = analyze(sliced)
             val candidate = signals.firstOrNull { sig ->
@@ -459,6 +535,204 @@ object Engine {
             candlesUsed = n,
             note = "على آخر $n شمعة دقيقة محمّلة، بنفس العتبات والتكاليف الحالية. " +
                 "نتيجة تاريخية قصيرة لا تثبت ربحية مستقبلية."
+        )
+    }
+
+    // ===== محرك الاتجاه/الزخم التجريبي (15 دقيقة) =====
+    // أضيف في v1.2 بعد معايرة 28 يومًا أظهرت أن Lead-Lag بالدقيقة
+    // لا يجتاز التكاليف عمليًا. إحصاءاته منفصلة وموسوم تجريبيًا.
+    const val TREND_ROC_BARS = 8
+    const val TREND_ROC_THR_PCT = 0.3
+    const val TREND_EXPIRY_MIN = 24 * 60
+    const val TREND_TAKE_MULT = 2.0
+
+    fun aggregate(candles: List<Candle>, factor: Int): List<Candle> {
+        val out = ArrayList<Candle>()
+        var i = 0
+        while (i + factor <= candles.size) {
+            val chunk = candles.subList(i, i + factor)
+            out.add(
+                Candle(
+                    time = chunk.first().time,
+                    open = chunk.first().open,
+                    high = chunk.maxOf { it.high },
+                    low = chunk.minOf { it.low },
+                    close = chunk.last().close,
+                    volume = chunk.sumOf { it.volume }
+                )
+            )
+            i += factor
+        }
+        return out
+    }
+
+    private fun emaSeries(values: List<Double>, span: Int): List<Double> {
+        if (values.isEmpty()) return emptyList()
+        val a = 2.0 / (span + 1)
+        val out = ArrayList<Double>(values.size)
+        var cur = values.first()
+        out.add(cur)
+        for (i in 1 until values.size) {
+            cur = a * values[i] + (1 - a) * cur
+            out.add(cur)
+        }
+        return out
+    }
+
+    private fun atrSeries(candles: List<Candle>, window: Int = 14): List<Double> {
+        val out = ArrayList<Double>(candles.size)
+        for (i in candles.indices) {
+            val from = max(0, i - window + 1)
+            var sum = 0.0
+            var count = 0
+            for (j in from..i) {
+                val prevClose = if (j > 0) candles[j - 1].close else candles[j].close
+                val tr = max(
+                    candles[j].high - candles[j].low,
+                    max(abs(candles[j].high - prevClose), abs(candles[j].low - prevClose))
+                )
+                sum += tr
+                count++
+            }
+            out.add(if (count == 0) 0.0 else sum / count)
+        }
+        return out
+    }
+
+    fun analyzeTrend(candles15: Map<String, List<Candle>>): List<TrendSignal> {
+        val out = ArrayList<TrendSignal>()
+        for (sym in SYMBOLS) {
+            val list = candles15[sym] ?: continue
+            if (list.size < 70) continue
+            val closes = list.map { it.close }
+            val emaFast = emaSeries(closes, 20).last()
+            val emaSlow = emaSeries(closes, 50).last()
+            val atr = atrSeries(list).last()
+            val price = closes.last()
+            if (price <= 0.0) continue
+            val rocPct = (price / closes[closes.size - 1 - TREND_ROC_BARS] - 1.0) * 100.0
+            val direction = when {
+                emaFast > emaSlow && rocPct >= TREND_ROC_THR_PCT -> 1
+                emaFast < emaSlow && rocPct <= -TREND_ROC_THR_PCT -> -1
+                else -> 0
+            }
+            val atrPct = atr / price * 100.0
+            val stopPct = (1.5 * atr / price).coerceIn(0.003, 0.03)
+            out.add(
+                TrendSignal(
+                    symbol = sym,
+                    price = price,
+                    direction = direction,
+                    rocPct = rocPct,
+                    emaFast = emaFast,
+                    emaSlow = emaSlow,
+                    atrPct = atrPct,
+                    stopPct = stopPct,
+                    candleTime = list.last().time
+                )
+            )
+        }
+        return out.sortedByDescending { abs(it.rocPct) }
+    }
+
+    fun backtestTrend(
+        candles1m: Map<String, List<Candle>>,
+        riskPct: Double
+    ): BacktestResult {
+        val aggregated = HashMap<String, List<Candle>>()
+        for (sym in SYMBOLS) {
+            val list = candles1m[sym] ?: continue
+            aggregated[sym] = aggregate(list, 15)
+        }
+        val sizes = SYMBOLS.mapNotNull { aggregated[it]?.size }
+        val n = sizes.minOrNull() ?: 0
+        if (n < 90) {
+            return BacktestResult(
+                trades = 0, wins = 0, winRate = 0.0, netPnl = 0.0,
+                finalEquity = 1000.0, expectancy = 0.0, maxDrawdownPct = 0.0,
+                candlesUsed = n, note = "بيانات 15 دقيقة غير كافية للاختبار الرجعي."
+            )
+        }
+        var equity = 1000.0
+        var peak = equity
+        var maxDd = 0.0
+        val pnls = ArrayList<Double>()
+        val open = ArrayList<SimPosition>()
+
+        fun closeSim(pos: SimPosition, rawPrice: Double) {
+            val exitExec = rawPrice * (1.0 - pos.direction * SLIP_RATE)
+            val gross = pos.direction * (exitExec - pos.entryPrice) * pos.qty
+            val exitFee = exitExec * pos.qty * FEE_RATE
+            equity += gross - exitFee
+            pnls.add(gross - pos.entryFee - exitFee)
+        }
+
+        for (i in 70 until n - 1) {
+            val iterator = open.iterator()
+            while (iterator.hasNext()) {
+                val pos = iterator.next()
+                if (i <= pos.entryIndex) continue
+                val price = aggregated[pos.symbol]?.getOrNull(i)?.close ?: continue
+                val hitStop = (pos.direction > 0 && price <= pos.stopPrice) ||
+                    (pos.direction < 0 && price >= pos.stopPrice)
+                val hitTake = (pos.direction > 0 && price >= pos.takePrice) ||
+                    (pos.direction < 0 && price <= pos.takePrice)
+                if (hitStop || hitTake || i >= pos.expiryIndex) {
+                    closeSim(pos, price)
+                    iterator.remove()
+                }
+            }
+            if (equity > peak) peak = equity
+            if (peak > 0.0) maxDd = max(maxDd, (peak - equity) / peak * 100.0)
+            if (open.size >= 3) continue
+            val sliced = HashMap<String, List<Candle>>()
+            for (sym in SYMBOLS) {
+                val list = aggregated[sym] ?: continue
+                sliced[sym] = list.subList(max(0, i - 199), i + 1)
+            }
+            val candidate = analyzeTrend(sliced).firstOrNull { sig ->
+                sig.direction != 0 && open.none { it.symbol == sig.symbol }
+            } ?: continue
+            val entryRaw = aggregated[candidate.symbol]?.getOrNull(i + 1)?.close ?: continue
+            val notional = notionalFor(equity, riskPct, candidate.stopPct)
+            if (notional < 10.0) continue
+            val entryExec = entryRaw * (1.0 + candidate.direction * SLIP_RATE)
+            val entryFee = notional * FEE_RATE
+            equity -= entryFee
+            open.add(
+                SimPosition(
+                    symbol = candidate.symbol,
+                    direction = candidate.direction,
+                    entryPrice = entryExec,
+                    qty = notional / entryExec,
+                    notional = notional,
+                    entryFee = entryFee,
+                    entryIndex = i + 1,
+                    expiryIndex = i + 1 + TREND_EXPIRY_MIN / 15,
+                    stopPrice = entryExec * (1.0 - candidate.direction * candidate.stopPct),
+                    takePrice = entryExec *
+                        (1.0 + candidate.direction * candidate.stopPct * TREND_TAKE_MULT)
+                )
+            )
+        }
+        for (pos in open) {
+            val price = aggregated[pos.symbol]?.lastOrNull()?.close ?: pos.entryPrice
+            closeSim(pos, price)
+        }
+        if (equity > peak) peak = equity
+        if (peak > 0.0) maxDd = max(maxDd, (peak - equity) / peak * 100.0)
+        val wins = pnls.count { it > 0.0 }
+        return BacktestResult(
+            trades = pnls.size,
+            wins = wins,
+            winRate = if (pnls.isEmpty()) 0.0 else wins * 100.0 / pnls.size,
+            netPnl = pnls.sum(),
+            finalEquity = equity,
+            expectancy = if (pnls.isEmpty()) 0.0 else pnls.average(),
+            maxDrawdownPct = maxDd,
+            candlesUsed = n,
+            note = "محرك اتجاه تجريبي على $n شمعة 15 دقيقة مجمعة من التاريخ المحمّل، " +
+                "بنفس التكاليف. نتيجة تاريخية لا تثبت ربحية."
         )
     }
 }

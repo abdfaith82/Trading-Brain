@@ -128,7 +128,7 @@ fun TradingBrainApp() {
                         color = TextColor
                     )
                     Text(
-                        text = "لوحة وكلاء للتداول الورقي: Lead-Lag + احتمال عادل + وكيل رفض + سجل تدقيق",
+                        text = "لوحة وكلاء للتداول الورقي: Lead-Lag + اتجاه 15د تجريبي + وكيل رفض + سجل تدقيق",
                         fontSize = 13.sp,
                         color = MutedColor
                     )
@@ -250,6 +250,7 @@ fun TradingBrainApp() {
 
                     PricesSection(state = state)
                     LeadLagSection(state = state)
+                    TrendSection(state = state)
                     FairSection(state = state)
                     AgentsSection(state = state)
                     PositionsSection(state = state)
@@ -258,8 +259,8 @@ fun TradingBrainApp() {
 
                     SectionCard(title = "الاختبار الرجعي (Backtest)") {
                         Text(
-                            text = "يشغّل نفس قواعد المحرك والعتبات والتكاليف على الشموع المحمّلة، " +
-                                "منفصلًا تمامًا عن التداول الورقي الحي.",
+                            text = "يجلب تاريخ 3 أيام (ترقيم صفحات) ويشغّل المحركين منفصلين " +
+                                "بنفس العتبات والتكاليف، منفصلًا تمامًا عن التداول الورقي الحي.",
                             fontSize = 13.sp,
                             color = MutedColor
                         )
@@ -288,6 +289,24 @@ fun TradingBrainApp() {
                                 color = MutedColor
                             )
                             Text(text = result.note, fontSize = 12.sp, color = AmberColor)
+                        }
+                        val trendResult = state.trendBacktestResult
+                        if (trendResult != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "اتجاه 15د تجريبي — صفقات: ${trendResult.trades} — " +
+                                    "فوز: ${trendResult.wins} (${fmtNum(trendResult.winRate, 1)}%) — " +
+                                    "صافي: ${fmtMoney(trendResult.netPnl)}",
+                                fontSize = 14.sp,
+                                color = TextColor
+                            )
+                            Text(
+                                text = "عائد متوقع/صفقة: ${fmtMoney(trendResult.expectancy)} — " +
+                                    "أقصى تراجع: ${fmtNum(trendResult.maxDrawdownPct, 2)}%",
+                                fontSize = 13.sp,
+                                color = MutedColor
+                            )
+                            Text(text = trendResult.note, fontSize = 12.sp, color = AmberColor)
                         }
                     }
 
@@ -514,6 +533,55 @@ fun LeadLagSection(state: BrainState) {
 }
 
 @Composable
+fun TrendSection(state: BrainState) {
+    SectionCard(title = "محرك اتجاه 15 دقيقة — تجريبي") {
+        Text(
+            text = "زخم ساعتين (0.3%+) مع EMA20/EMA50 ووقف ATR. معايرة 28 يومًا: " +
+                "Lead-Lag خاسر بعد التكاليف في نصفي الفترة فبقي صارمًا كمراقب، " +
+                "وهذا المحرك تجريبي بإحصاءات منفصلة وغير مثبت الربحية.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (state.trendSignals.isEmpty()) {
+            Text(text = "بانتظار شموع 15 دقيقة.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            HeaderCell(text = "العملة", modifier = Modifier.weight(1f))
+            HeaderCell(text = "زخم 2س", modifier = Modifier.weight(1f))
+            HeaderCell(text = "ATR", modifier = Modifier.weight(0.8f))
+            HeaderCell(text = "إشارة", modifier = Modifier.weight(1f))
+        }
+        for (sig in state.trendSignals) {
+            val dirText = when {
+                sig.direction > 0 -> "شراء"
+                sig.direction < 0 -> "بيع ورقي"
+                else -> "انتظار"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+            ) {
+                BodyCell(text = sig.symbol, modifier = Modifier.weight(1f), bold = true)
+                BodyCell(
+                    text = "${if (sig.rocPct >= 0.0) "+" else ""}${fmtNum(sig.rocPct, 2)}%",
+                    modifier = Modifier.weight(1f),
+                    color = if (sig.rocPct >= 0.0) GreenColor else RedColor
+                )
+                BodyCell(text = "${fmtNum(sig.atrPct, 2)}%", modifier = Modifier.weight(0.8f))
+                BodyCell(
+                    text = dirText,
+                    modifier = Modifier.weight(1f),
+                    color = if (sig.direction != 0) AmberColor else MutedColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun FairSection(state: BrainState) {
     SectionCard(title = "محرك الاحتمال العادل — تقدير لا سعر سوق") {
         Text(
@@ -566,6 +634,15 @@ fun AgentsSection(state: BrainState) {
         AgentRow(name = "5) المنفّذ الورقي", desc = "يفتح/يغلق محاكاة فقط، برسوم 0.05% وانزلاق 0.02% لكل جهة.")
         AgentRow(name = "6) المسجّل", desc = "يكتب سبب كل دخول وخروج ورفض في سجل التدقيق.")
         AgentRow(name = "7) مراقب الرصيد", desc = "حد خسارة يومي 2% وزر إيقاف فوري يغلق الكل.")
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "عدّادات الرفض (Lead-Lag): فحوص ${state.checksCount} — نبضة ضعيفة " +
+                "${state.rejectImpulse}، ارتباط ${state.rejectCorr}، حافة ${state.rejectEdge}، " +
+                "أخرى ${state.rejectOther}.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Text(text = state.nearestSignal, fontSize = 12.sp, color = AmberColor)
     }
 }
 
@@ -614,7 +691,7 @@ fun PositionsSection(state: BrainState) {
                     .padding(10.dp)
             ) {
                 Text(
-                    text = "$dirText ${pos.symbol} — حجم ${fmtMoney(pos.notional)} — " +
+                    text = "$dirText ${pos.symbol} (${pos.engine}) — حجم ${fmtMoney(pos.notional)} — " +
                         "ربح/خسارة غير محقق ${fmtMoney(pnl)}",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -659,6 +736,24 @@ fun SettingsSection(state: BrainState) {
                 }
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "محرك اتجاه 15د التجريبي",
+                fontSize = 14.sp,
+                color = TextColor,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = state.trendEnabled,
+                onCheckedChange = { value ->
+                    state.trendEnabled = value
+                    state.save()
+                }
+            )
+        }
         Text(
             text = "عتبة الارتباط ρ: ${fmtNum(state.corrThreshold, 2)}",
             fontSize = 13.sp,
@@ -679,7 +774,7 @@ fun SettingsSection(state: BrainState) {
             value = state.edgeThresholdBp.toFloat(),
             onValueChange = { state.edgeThresholdBp = it.toDouble() },
             onValueChangeFinished = { state.updateSettings() },
-            valueRange = 0f..30f
+            valueRange = -20f..30f
         )
         Text(
             text = "المخاطرة للصفقة: ${fmtNum(state.riskPct, 2)}% (حد أقصى صارم 2%)",
@@ -693,7 +788,7 @@ fun SettingsSection(state: BrainState) {
             valueRange = 0.1f..2.0f
         )
         Text(
-            text = "رفع العتبات يعني صفقات أقل ورفضًا أكثر — وهذا مقصود.",
+            text = "عتبات v1.2 معايرة على 28 يومًا (ρ=0.60، حافة 10bp). خفضها زاد الخسارة في المعايرة.",
             fontSize = 12.sp,
             color = MutedColor
         )
@@ -745,6 +840,20 @@ fun StatsSection(state: BrainState) {
                 modifier = Modifier.weight(1f)
             )
         }
+        val leadStats = state.engineStats("Lead-Lag")
+        val trendStats = state.engineStats("اتجاه 15د")
+        Text(
+            text = "Lead-Lag: ${leadStats.first} صفقة، فوز ${fmtNum(leadStats.second, 1)}%، " +
+                "عائد متوقع/صفقة ${fmtMoney(leadStats.third)}.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Text(
+            text = "اتجاه 15د تجريبي: ${trendStats.first} صفقة، فوز ${fmtNum(trendStats.second, 1)}%، " +
+                "عائد متوقع/صفقة ${fmtMoney(trendStats.third)}.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
         if (trades < 30) {
             Text(
                 text = "تنبيه إحصائي: أقل من 30 صفقة مغلقة لا يثبت أي حافة، مهما بدت النسبة جميلة.",

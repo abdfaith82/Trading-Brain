@@ -1,0 +1,646 @@
+{
+ "days": 28,
+ "candles": 41158,
+ "from": "2026-11-19 00:00 UTC",
+ "to": "2026-12-17 13:57 UTC",
+ "symbols": [
+  "BTC",
+  "ETH",
+  "SOL",
+  "AVAX",
+  "LINK",
+  "DOGE",
+  "SUI"
+ ],
+ "impulse_abs_ge_4bp_pct": 55.17,
+ "edge_bp_percentiles": {
+  "50": -13.9,
+  "90": -7.1,
+  "99": 3.2,
+  "99.9": 21.0,
+  "100": 280.2
+ },
+ "edge_ge_5bp_pct_of_alt_minutes": 0.726,
+ "corr_ge_060_pct": 97.78,
+ "leadlag_current_4_060_5": [
+  {
+   "trades": 106,
+   "wins": 41,
+   "win_rate": 38.7,
+   "net": -22.76,
+   "final": 977.24,
+   "expectancy": -0.215,
+   "maxdd_pct": 2.88
+  },
+  {
+   "trades": 229,
+   "wins": 81,
+   "win_rate": 35.4,
+   "net": -71.36,
+   "final": 928.64,
+   "expectancy": -0.312,
+   "maxdd_pct": 7.18
+  },
+  {
+   "trades": 335,
+   "wins": 122,
+   "win_rate": 36.4,
+   "net": -92.5,
+   "final": 907.5,
+   "expectancy": -0.276,
+   "maxdd_pct": 9.34
+  }
+ ],
+ "leadlag_grid_top_train": [
+  {
+   "imp": 2,
+   "corr": 0.6,
+   "edge": 5,
+   "train": {
+    "trades": 114,
+    "wins": 47,
+    "win_rate": 41.2,
+    "net": -18.29,
+    "final": 981.71,
+    "expectancy": -0.16,
+    "maxdd_pct": 3.04
+   },
+   "test": {
+    "trades": 241,
+    "wins": 83,
+    "win_rate": 34.4,
+    "net": -82.46,
+    "final": 917.54,
+    "expectancy": -0.342,
+    "maxdd_pct": 8.29
+   }
+  },
+  {
+   "imp": 2,
+   "corr": 0.4,
+   "edge": 5,
+   "train": {
+    "trades": 115,
+    "wins": 47,
+    "win_rate": 40.9,
+    "net": -18.63,
+    "final": 981.37,
+    "expectancy": -0.162,
+    "maxdd_pct": 3.07
+   },
+   "test": {
+    "trades": 244,
+    "wins": 84,
+    "win_rate": 34.4,
+    "net": -84.36,
+    "final": 915.64,
+    "expectancy": -0.346,
+    "maxdd_pct": 8.54
+   }
+  },
+  {
+   "imp": 2,
+   "corr": 0.5,
+   "edge": 5,
+   "train": {
+    "trades": 115,
+    "wins": 47,
+    "win_rate": 40.9,
+    "net": -18.63,
+    "final": 981.37,
+    "expectancy": -0.162,
+    "maxdd_pct": 3.07
+   },
+   "test": {
+    "trades": 242,
+    "wins": 83,
+    "win_rate": 34.3,
+    "net": -83.5,
+    "final": 916.5,
+    "expectancy": -0.345,
+    "maxdd_pct": 8.39
+   }
+  },
+  {
+   "imp": 2,
+   "corr": 0.7,
+   "edge": 5,
+   "train": {
+    "trades": 112,
+    "wins": 46,
+    "win_rate": 41.1,
+    "net": -18.37,
+    "final": 981.63,
+    "expectancy": -0.164,
+    "maxdd_pct": 3.05
+   },
+   "test": {
+    "trades": 234,
+    "wins": 82,
+    "win_rate": 35.0,
+    "net": -77.66,
+    "final": 922.34,
+    "expectancy": -0.332,
+    "maxdd_pct": 7.81
+   }
+  },
+  {
+   "imp": 12,
+   "corr": 0.4,
+   "edge": 0,
+   "train": {
+    "trades": 169,
+    "wins": 75,
+    "win_rate": 44.4,
+    "net": -27.89,
+    "final": 972.11,
+    "expectancy": -0.165,
+    "maxdd_pct": 3.23
+   },
+   "test": {
+    "trades": 386,
+    "wins": 139,
+    "win_rate": 36.0,
+    "net": -146.64,
+    "final": 853.36,
+    "expectancy": -0.38,
+    "maxdd_pct": 14.71
+   }
+  },
+  {
+   "imp": 12,
+   "corr": 0.5,
+   "edge": 0,
+   "train": {
+    "trades": 169,
+    "wins": 75,
+    "win_rate": 44.4,
+    "net": -27.89,
+    "final": 972.11,
+    "expectancy": -0.165,
+    "maxdd_pct": 3.23
+   },
+   "test": {
+    "trades": 384,
+    "wins": 138,
+    "win_rate": 35.9,
+    "net": -145.87,
+    "final": 854.13,
+    "expectancy": -0.38,
+    "maxdd_pct": 14.62
+   }
+  },
+  {
+   "imp": 12,
+   "corr": 0.6,
+   "edge": 0,
+   "train": {
+    "trades": 169,
+    "wins": 75,
+    "win_rate": 44.4,
+    "net": -28.34,
+    "final": 971.66,
+    "expectancy": -0.168,
+    "maxdd_pct": 3.28
+   },
+   "test": {
+    "trades": 381,
+    "wins": 138,
+    "win_rate": 36.2,
+    "net": -143.93,
+    "final": 856.07,
+    "expectancy": -0.378,
+    "maxdd_pct": 14.44
+   }
+  },
+  {
+   "imp": 12,
+   "corr": 0.7,
+   "edge": 0,
+   "train": {
+    "trades": 167,
+    "wins": 74,
+    "win_rate": 44.3,
+    "net": -28.32,
+    "final": 971.68,
+    "expectancy": -0.17,
+    "maxdd_pct": 3.28
+   },
+   "test": {
+    "trades": 375,
+    "wins": 136,
+    "win_rate": 36.3,
+    "net": -142.29,
+    "final": 857.71,
+    "expectancy": -0.379,
+    "maxdd_pct": 14.27
+   }
+  }
+ ],
+ "ll_4_050_0": [
+  {
+   "trades": 258,
+   "wins": 99,
+   "win_rate": 38.4,
+   "net": -61.39,
+   "final": 938.61,
+   "expectancy": -0.238,
+   "maxdd_pct": 6.54
+  },
+  {
+   "trades": 522,
+   "wins": 189,
+   "win_rate": 36.2,
+   "net": -175.44,
+   "final": 824.56,
+   "expectancy": -0.336,
+   "maxdd_pct": 17.57
+  },
+  {
+   "trades": 780,
+   "wins": 288,
+   "win_rate": 36.9,
+   "net": -226.06,
+   "final": 773.94,
+   "expectancy": -0.29,
+   "maxdd_pct": 22.66
+  }
+ ],
+ "ll_8_060_0": [
+  {
+   "trades": 207,
+   "wins": 84,
+   "win_rate": 40.6,
+   "net": -47.03,
+   "final": 952.97,
+   "expectancy": -0.227,
+   "maxdd_pct": 5.03
+  },
+  {
+   "trades": 443,
+   "wins": 159,
+   "win_rate": 35.9,
+   "net": -154.52,
+   "final": 845.48,
+   "expectancy": -0.349,
+   "maxdd_pct": 15.52
+  },
+  {
+   "trades": 650,
+   "wins": 243,
+   "win_rate": 37.4,
+   "net": -194.28,
+   "final": 805.72,
+   "expectancy": -0.299,
+   "maxdd_pct": 19.52
+  }
+ ],
+ "ll_12_060_m5": [
+  {
+   "trades": 387,
+   "wins": 140,
+   "win_rate": 36.2,
+   "net": -107.4,
+   "final": 892.6,
+   "expectancy": -0.278,
+   "maxdd_pct": 11.19
+  },
+  {
+   "trades": 838,
+   "wins": 294,
+   "win_rate": 35.1,
+   "net": -279.12,
+   "final": 720.88,
+   "expectancy": -0.333,
+   "maxdd_pct": 28.23
+  },
+  {
+   "trades": 1225,
+   "wins": 434,
+   "win_rate": 35.4,
+   "net": -356.44,
+   "final": 643.56,
+   "expectancy": -0.291,
+   "maxdd_pct": 35.73
+  }
+ ],
+ "ll_2_040_m10": [
+  {
+   "trades": 2841,
+   "wins": 883,
+   "win_rate": 31.1,
+   "net": -624.28,
+   "final": 375.72,
+   "expectancy": -0.22,
+   "maxdd_pct": 63.08
+  },
+  {
+   "trades": 3496,
+   "wins": 1124,
+   "win_rate": 32.2,
+   "net": -722.73,
+   "final": 277.27,
+   "expectancy": -0.207,
+   "maxdd_pct": 72.38
+  },
+  {
+   "trades": 6337,
+   "wins": 2009,
+   "win_rate": 31.7,
+   "net": -895.17,
+   "final": 104.83,
+   "expectancy": -0.141,
+   "maxdd_pct": 89.55
+  }
+ ],
+ "ll5m_current_scaled": [
+  {
+   "trades": 176,
+   "wins": 58,
+   "win_rate": 33.0,
+   "net": -53.22,
+   "final": 946.78,
+   "expectancy": -0.302,
+   "maxdd_pct": 5.29
+  },
+  {
+   "trades": 329,
+   "wins": 127,
+   "win_rate": 38.6,
+   "net": -81.2,
+   "final": 918.8,
+   "expectancy": -0.247,
+   "maxdd_pct": 8.7
+  },
+  {
+   "trades": 505,
+   "wins": 186,
+   "win_rate": 36.8,
+   "net": -127.53,
+   "final": 872.47,
+   "expectancy": -0.253,
+   "maxdd_pct": 12.91
+  }
+ ],
+ "ll5m_9_050_0": [
+  {
+   "trades": 299,
+   "wins": 97,
+   "win_rate": 32.4,
+   "net": -88.63,
+   "final": 911.37,
+   "expectancy": -0.296,
+   "maxdd_pct": 8.83
+  },
+  {
+   "trades": 514,
+   "wins": 192,
+   "win_rate": 37.4,
+   "net": -129.35,
+   "final": 870.65,
+   "expectancy": -0.252,
+   "maxdd_pct": 13.48
+  },
+  {
+   "trades": 813,
+   "wins": 290,
+   "win_rate": 35.7,
+   "net": -204.17,
+   "final": 795.83,
+   "expectancy": -0.251,
+   "maxdd_pct": 20.54
+  }
+ ],
+ "trend15m_roc16_05": [
+  {
+   "trades": 160,
+   "wins": 55,
+   "win_rate": 34.4,
+   "net": -50.66,
+   "final": 949.34,
+   "expectancy": -0.317,
+   "maxdd_pct": 12.94
+  },
+  {
+   "trades": 215,
+   "wins": 76,
+   "win_rate": 35.3,
+   "net": -33.83,
+   "final": 966.17,
+   "expectancy": -0.157,
+   "maxdd_pct": 11.99
+  },
+  {
+   "trades": 372,
+   "wins": 131,
+   "win_rate": 35.2,
+   "net": -80.35,
+   "final": 919.65,
+   "expectancy": -0.216,
+   "maxdd_pct": 18.07
+  }
+ ],
+ "trend15m_roc16_10": [
+  {
+   "trades": 140,
+   "wins": 50,
+   "win_rate": 35.7,
+   "net": -56.06,
+   "final": 943.94,
+   "expectancy": -0.4,
+   "maxdd_pct": 11.89
+  },
+  {
+   "trades": 210,
+   "wins": 69,
+   "win_rate": 32.9,
+   "net": -73.37,
+   "final": 926.63,
+   "expectancy": -0.349,
+   "maxdd_pct": 14.7
+  },
+  {
+   "trades": 347,
+   "wins": 119,
+   "win_rate": 34.3,
+   "net": -122.99,
+   "final": 877.01,
+   "expectancy": -0.354,
+   "maxdd_pct": 21.24
+  }
+ ],
+ "trend15m_roc4_03": [
+  {
+   "trades": 167,
+   "wins": 65,
+   "win_rate": 38.9,
+   "net": 8.22,
+   "final": 1008.22,
+   "expectancy": 0.049,
+   "maxdd_pct": 11.94
+  },
+  {
+   "trades": 199,
+   "wins": 68,
+   "win_rate": 34.2,
+   "net": -37.93,
+   "final": 962.07,
+   "expectancy": -0.191,
+   "maxdd_pct": 16.21
+  },
+  {
+   "trades": 365,
+   "wins": 134,
+   "win_rate": 36.7,
+   "net": -13.24,
+   "final": 986.76,
+   "expectancy": -0.036,
+   "maxdd_pct": 16.21
+  }
+ ],
+ "donchian15m_20": [
+  {
+   "trades": 119,
+   "wins": 39,
+   "win_rate": 32.8,
+   "net": -37.48,
+   "final": 962.52,
+   "expectancy": -0.315,
+   "maxdd_pct": 7.83
+  },
+  {
+   "trades": 153,
+   "wins": 65,
+   "win_rate": 42.5,
+   "net": 97.55,
+   "final": 1097.55,
+   "expectancy": 0.638,
+   "maxdd_pct": 7.71
+  },
+  {
+   "trades": 272,
+   "wins": 103,
+   "win_rate": 37.9,
+   "net": 44.05,
+   "final": 1044.05,
+   "expectancy": 0.162,
+   "maxdd_pct": 8.83
+  }
+ ],
+ "trend60m_roc16_05": [
+  {
+   "trades": 45,
+   "wins": 13,
+   "win_rate": 28.9,
+   "net": -41.28,
+   "final": 958.72,
+   "expectancy": -0.917,
+   "maxdd_pct": 10.31
+  },
+  {
+   "trades": 75,
+   "wins": 21,
+   "win_rate": 28.0,
+   "net": -95.01,
+   "final": 904.99,
+   "expectancy": -1.267,
+   "maxdd_pct": 18.29
+  },
+  {
+   "trades": 121,
+   "wins": 35,
+   "win_rate": 28.9,
+   "net": -120.79,
+   "final": 879.21,
+   "expectancy": -0.998,
+   "maxdd_pct": 18.29
+  }
+ ],
+ "trend60m_roc16_10": [
+  {
+   "trades": 43,
+   "wins": 12,
+   "win_rate": 27.9,
+   "net": -45.47,
+   "final": 954.53,
+   "expectancy": -1.057,
+   "maxdd_pct": 10.33
+  },
+  {
+   "trades": 66,
+   "wins": 21,
+   "win_rate": 31.8,
+   "net": -48.42,
+   "final": 951.58,
+   "expectancy": -0.734,
+   "maxdd_pct": 13.79
+  },
+  {
+   "trades": 110,
+   "wins": 34,
+   "win_rate": 30.9,
+   "net": -79.57,
+   "final": 920.43,
+   "expectancy": -0.723,
+   "maxdd_pct": 13.79
+  }
+ ],
+ "trend60m_roc4_03": [
+  {
+   "trades": 42,
+   "wins": 12,
+   "win_rate": 28.6,
+   "net": -52.14,
+   "final": 947.86,
+   "expectancy": -1.242,
+   "maxdd_pct": 10.97
+  },
+  {
+   "trades": 62,
+   "wins": 25,
+   "win_rate": 40.3,
+   "net": 15.01,
+   "final": 1015.01,
+   "expectancy": 0.242,
+   "maxdd_pct": 8.59
+  },
+  {
+   "trades": 105,
+   "wins": 38,
+   "win_rate": 36.2,
+   "net": -23.64,
+   "final": 976.36,
+   "expectancy": -0.225,
+   "maxdd_pct": 10.97
+  }
+ ],
+ "donchian60m_20": [
+  {
+   "trades": 24,
+   "wins": 6,
+   "win_rate": 25.0,
+   "net": -45.69,
+   "final": 954.31,
+   "expectancy": -1.904,
+   "maxdd_pct": 8.66
+  },
+  {
+   "trades": 43,
+   "wins": 17,
+   "win_rate": 39.5,
+   "net": 17.33,
+   "final": 1017.33,
+   "expectancy": 0.403,
+   "maxdd_pct": 7.63
+  },
+  {
+   "trades": 68,
+   "wins": 25,
+   "win_rate": 36.8,
+   "net": -1.29,
+   "final": 998.71,
+   "expectancy": -0.019,
+   "maxdd_pct": 8.66
+  }
+ ]
+}

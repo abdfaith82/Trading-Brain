@@ -1,0 +1,379 @@
+{
+ "ll_4_060_10": [
+  {
+   "trades": 48,
+   "wins": 22,
+   "win_rate": 45.8,
+   "net": -3.01,
+   "final": 996.99,
+   "expectancy": -0.063,
+   "maxdd_pct": 2.35
+  },
+  {
+   "trades": 114,
+   "wins": 37,
+   "win_rate": 32.5,
+   "net": -46.9,
+   "final": 953.1,
+   "expectancy": -0.411,
+   "maxdd_pct": 4.73
+  },
+  {
+   "trades": 162,
+   "wins": 59,
+   "win_rate": 36.4,
+   "net": -49.76,
+   "final": 950.24,
+   "expectancy": -0.307,
+   "maxdd_pct": 5.33
+  }
+ ],
+ "ll_4_060_15": [
+  {
+   "trades": 29,
+   "wins": 14,
+   "win_rate": 48.3,
+   "net": -2.09,
+   "final": 997.91,
+   "expectancy": -0.072,
+   "maxdd_pct": 1.55
+  },
+  {
+   "trades": 66,
+   "wins": 20,
+   "win_rate": 30.3,
+   "net": -28.6,
+   "final": 971.4,
+   "expectancy": -0.433,
+   "maxdd_pct": 2.91
+  },
+  {
+   "trades": 95,
+   "wins": 34,
+   "win_rate": 35.8,
+   "net": -30.64,
+   "final": 969.36,
+   "expectancy": -0.322,
+   "maxdd_pct": 3.52
+  }
+ ],
+ "ll_4_070_10": [
+  {
+   "trades": 47,
+   "wins": 22,
+   "win_rate": 46.8,
+   "net": -2.11,
+   "final": 997.89,
+   "expectancy": -0.045,
+   "maxdd_pct": 2.35
+  },
+  {
+   "trades": 111,
+   "wins": 36,
+   "win_rate": 32.4,
+   "net": -45.74,
+   "final": 954.26,
+   "expectancy": -0.412,
+   "maxdd_pct": 4.62
+  },
+  {
+   "trades": 158,
+   "wins": 58,
+   "win_rate": 36.7,
+   "net": -47.75,
+   "final": 952.25,
+   "expectancy": -0.302,
+   "maxdd_pct": 5.13
+  }
+ ],
+ "ll_8_060_10": [
+  {
+   "trades": 45,
+   "wins": 22,
+   "win_rate": 48.9,
+   "net": 1.21,
+   "final": 1001.21,
+   "expectancy": 0.027,
+   "maxdd_pct": 2.19
+  },
+  {
+   "trades": 109,
+   "wins": 35,
+   "win_rate": 32.1,
+   "net": -45.83,
+   "final": 954.17,
+   "expectancy": -0.42,
+   "maxdd_pct": 4.62
+  },
+  {
+   "trades": 154,
+   "wins": 57,
+   "win_rate": 37.0,
+   "net": -44.68,
+   "final": 955.32,
+   "expectancy": -0.29,
+   "maxdd_pct": 4.91
+  }
+ ],
+ "ll_4_060_5_nofair": [
+  {
+   "trades": 175,
+   "wins": 69,
+   "win_rate": 39.4,
+   "net": -43.9,
+   "final": 956.1,
+   "expectancy": -0.251,
+   "maxdd_pct": 4.41
+  },
+  {
+   "trades": 474,
+   "wins": 169,
+   "win_rate": 35.7,
+   "net": -177.23,
+   "final": 822.77,
+   "expectancy": -0.374,
+   "maxdd_pct": 17.76
+  },
+  {
+   "trades": 649,
+   "wins": 238,
+   "win_rate": 36.7,
+   "net": -213.35,
+   "final": 786.65,
+   "expectancy": -0.329,
+   "maxdd_pct": 21.35
+  }
+ ],
+ "trend15_roc4_02": [
+  {
+   "trades": 165,
+   "wins": 63,
+   "win_rate": 38.2,
+   "net": 3.6,
+   "final": 1003.6,
+   "expectancy": 0.022,
+   "maxdd_pct": 11.5
+  },
+  {
+   "trades": 206,
+   "wins": 70,
+   "win_rate": 34.0,
+   "net": -36.91,
+   "final": 963.09,
+   "expectancy": -0.179,
+   "maxdd_pct": 16.04
+  },
+  {
+   "trades": 370,
+   "wins": 134,
+   "win_rate": 36.2,
+   "net": -16.72,
+   "final": 983.28,
+   "expectancy": -0.045,
+   "maxdd_pct": 16.04
+  }
+ ],
+ "trend15_roc4_03": [
+  {
+   "trades": 167,
+   "wins": 65,
+   "win_rate": 38.9,
+   "net": 8.22,
+   "final": 1008.22,
+   "expectancy": 0.049,
+   "maxdd_pct": 11.94
+  },
+  {
+   "trades": 199,
+   "wins": 68,
+   "win_rate": 34.2,
+   "net": -37.93,
+   "final": 962.07,
+   "expectancy": -0.191,
+   "maxdd_pct": 16.21
+  },
+  {
+   "trades": 365,
+   "wins": 134,
+   "win_rate": 36.7,
+   "net": -13.24,
+   "final": 986.76,
+   "expectancy": -0.036,
+   "maxdd_pct": 16.21
+  }
+ ],
+ "trend15_roc4_05": [
+  {
+   "trades": 154,
+   "wins": 58,
+   "win_rate": 37.7,
+   "net": -7.66,
+   "final": 992.34,
+   "expectancy": -0.05,
+   "maxdd_pct": 9.14
+  },
+  {
+   "trades": 183,
+   "wins": 69,
+   "win_rate": 37.7,
+   "net": 17.17,
+   "final": 1017.17,
+   "expectancy": 0.094,
+   "maxdd_pct": 10.96
+  },
+  {
+   "trades": 336,
+   "wins": 128,
+   "win_rate": 38.1,
+   "net": 25.97,
+   "final": 1025.97,
+   "expectancy": 0.077,
+   "maxdd_pct": 10.96
+  }
+ ],
+ "trend15_roc8_03": [
+  {
+   "trades": 168,
+   "wins": 67,
+   "win_rate": 39.9,
+   "net": 33.93,
+   "final": 1033.93,
+   "expectancy": 0.202,
+   "maxdd_pct": 7.5
+  },
+  {
+   "trades": 213,
+   "wins": 81,
+   "win_rate": 38.0,
+   "net": -30.61,
+   "final": 969.39,
+   "expectancy": -0.144,
+   "maxdd_pct": 10.72
+  },
+  {
+   "trades": 378,
+   "wins": 148,
+   "win_rate": 39.2,
+   "net": 11.18,
+   "final": 1011.18,
+   "expectancy": 0.03,
+   "maxdd_pct": 11.3
+  }
+ ],
+ "trend15_roc4_03_exp16": [
+  {
+   "trades": 283,
+   "wins": 110,
+   "win_rate": 38.9,
+   "net": -34.96,
+   "final": 965.04,
+   "expectancy": -0.124,
+   "maxdd_pct": 12.01
+  },
+  {
+   "trades": 303,
+   "wins": 130,
+   "win_rate": 42.9,
+   "net": -10.52,
+   "final": 989.48,
+   "expectancy": -0.035,
+   "maxdd_pct": 13.84
+  },
+  {
+   "trades": 585,
+   "wins": 241,
+   "win_rate": 41.2,
+   "net": -28.62,
+   "final": 971.38,
+   "expectancy": -0.049,
+   "maxdd_pct": 13.84
+  }
+ ],
+ "donchian15_10": [
+  {
+   "trades": 135,
+   "wins": 50,
+   "win_rate": 37.0,
+   "net": -13.36,
+   "final": 986.64,
+   "expectancy": -0.099,
+   "maxdd_pct": 7.31
+  },
+  {
+   "trades": 162,
+   "wins": 72,
+   "win_rate": 44.4,
+   "net": 113.05,
+   "final": 1113.05,
+   "expectancy": 0.698,
+   "maxdd_pct": 6.71
+  },
+  {
+   "trades": 297,
+   "wins": 122,
+   "win_rate": 41.1,
+   "net": 90.71,
+   "final": 1090.71,
+   "expectancy": 0.305,
+   "maxdd_pct": 8.67
+  }
+ ],
+ "donchian15_20": [
+  {
+   "trades": 119,
+   "wins": 39,
+   "win_rate": 32.8,
+   "net": -37.48,
+   "final": 962.52,
+   "expectancy": -0.315,
+   "maxdd_pct": 7.83
+  },
+  {
+   "trades": 153,
+   "wins": 65,
+   "win_rate": 42.5,
+   "net": 97.55,
+   "final": 1097.55,
+   "expectancy": 0.638,
+   "maxdd_pct": 7.71
+  },
+  {
+   "trades": 272,
+   "wins": 103,
+   "win_rate": 37.9,
+   "net": 44.05,
+   "final": 1044.05,
+   "expectancy": 0.162,
+   "maxdd_pct": 8.83
+  }
+ ],
+ "donchian15_40": [
+  {
+   "trades": 105,
+   "wins": 39,
+   "win_rate": 37.1,
+   "net": -10.56,
+   "final": 989.44,
+   "expectancy": -0.101,
+   "maxdd_pct": 5.35
+  },
+  {
+   "trades": 125,
+   "wins": 53,
+   "win_rate": 42.4,
+   "net": 78.66,
+   "final": 1078.66,
+   "expectancy": 0.629,
+   "maxdd_pct": 6.35
+  },
+  {
+   "trades": 230,
+   "wins": 91,
+   "win_rate": 39.6,
+   "net": 54.77,
+   "final": 1054.77,
+   "expectancy": 0.238,
+   "maxdd_pct": 6.35
+  }
+ ]
+}

@@ -17,6 +17,10 @@ import kotlin.math.abs
 import kotlin.math.max
 import java.util.concurrent.atomic.AtomicBoolean
 
+// عتبات معايرة v1.2 (28 يومًا، انظر analysis/calibration_results.json).
+const val CALIBRATED_CORR = 0.60
+const val CALIBRATED_EDGE_BP = 10.0
+
 // حالة التطبيق والتداول الورقي. كل التنفيذ هنا محاكاة محلية فقط.
 class BrainState(context: Context) {
 
@@ -34,10 +38,19 @@ class BrainState(context: Context) {
     var loading by mutableStateOf(false)
     var pipelineSummary by mutableStateOf("خط الوكلاء بانتظار أول بيانات.")
     var backtestResult by mutableStateOf<BacktestResult?>(null)
+    var trendBacktestResult by mutableStateOf<BacktestResult?>(null)
     var backtestRunning by mutableStateOf(false)
+    var trendSignals by mutableStateOf<List<TrendSignal>>(emptyList())
+    var trendEnabled by mutableStateOf(true)
+    var checksCount by mutableStateOf(0)
+    var rejectImpulse by mutableStateOf(0)
+    var rejectCorr by mutableStateOf(0)
+    var rejectEdge by mutableStateOf(0)
+    var rejectOther by mutableStateOf(0)
+    var nearestSignal by mutableStateOf("لا إشارة قريبة بعد.")
 
-    var corrThreshold by mutableStateOf(0.60)
-    var edgeThresholdBp by mutableStateOf(5.0)
+    var corrThreshold by mutableStateOf(CALIBRATED_CORR)
+    var edgeThresholdBp by mutableStateOf(CALIBRATED_EDGE_BP)
     var riskPct by mutableStateOf(0.5)
     var autoTrade by mutableStateOf(true)
     var killSwitch by mutableStateOf(false)
@@ -55,11 +68,29 @@ class BrainState(context: Context) {
     private var dayKey: String = todayKey()
     private var dayStartEquity: Double = 1000.0
     private var lastEvaluatedCandleTime: Long = 0L
+    private var lastTrendCandleTime: Long = 0L
+    private var lastTrendFetchMs: Long = 0L
+    private var trendCandles: Map<String, List<Candle>> = emptyMap()
 
     init {
         load()
         backgroundEnabled = prefs.getBoolean("background_enabled", false)
         tradeNotifications = prefs.getBoolean("trade_notifications", true)
+        // ترحيل v1.2 مرة واحدة: عتبات معايرة على 28 يومًا بدل عتبات v1.1
+        // التي أثبت سجل عبد والمعايرة أنها لا تفتح أي صفقة عمليًا.
+        // الرصيد والمراكز والسجل لا تُمس.
+        if (!prefs.getBoolean("v12_migrated", false)) {
+            corrThreshold = CALIBRATED_CORR
+            edgeThresholdBp = CALIBRATED_EDGE_BP
+            prefs.edit().putBoolean("v12_migrated", true).apply()
+            log(
+                "المعايرة v1.2",
+                "حُدّثت العتبات بناءً على معايرة 28 يومًا: ارتباط ρ≥${fmtNum(CALIBRATED_CORR, 2)} " +
+                    "وحافة ≥${fmtNum(CALIBRATED_EDGE_BP, 1)}bp، وأُصلح تقييم الشمعة غير المكتملة، " +
+                    "وأُضيف محرك اتجاه 15 دقيقة تجريبي بإحصاءات منفصلة."
+            )
+            save()
+        }
     }
 
     fun updateBackgroundEnabled(value: Boolean) {
@@ -165,6 +196,12 @@ class BrainState(context: Context) {
                 lastEvaluatedCandleTime = btcTime
                 evaluateEntries()
             }
+            refreshTrendIfStale()
+            val trendTime = trendSignals.firstOrNull()?.candleTime ?: 0L
+            if (trendTime != 0L && trendTime != lastTrendCandleTime) {
+                lastTrendCandleTime = trendTime
+                evaluateTrendEntries()
+            }
             equityHistory = (equityHistory + equity()).takeLast(1000)
             save()
         } catch (e: Exception) {
@@ -211,7 +248,7 @@ class BrainState(context: Context) {
             when {
                 hitStop -> closePosition(pos, price, "وقف خسارة")
                 hitTake -> closePosition(pos, price, "جني ربح")
-                now >= pos.expiryTime -> closePosition(pos, price, "وقف زمني 15 دقيقة")
+                now >= pos.expiryTime -> closePosition(pos, price, "وقف زمني")
             }
         }
     }
@@ -253,9 +290,105 @@ class BrainState(context: Context) {
                 "فاحص المخاطر: $corrPassed اجتازت عتبة الارتباط ← " +
                 "وكيل الرفض: ${if (opened > 0) "سمح بصفقة واحدة" else "رفض الكل"} ← " +
                 "المنفّذ الورقي: $opened مركز جديد"
-        if (opened == 0) {
-            log("وكيل الرفض", refusalReason ?: "لا إشارة اجتازت كل العتبات في هذه الدقيقة.")
+        checksCount += 1
+        val best = signals.maxByOrNull { it.edgeBp }
+        if (best != null) {
+            nearestSignal = "أقرب إشارة الآن: ${best.symbol} حافة ${fmtNum(best.edgeBp, 1)}bp " +
+                "(العتبة ${fmtNum(edgeThresholdBp, 1)})، ارتباط ρ=${fmtNum(best.corr, 2)} " +
+                "(العتبة ${fmtNum(corrThreshold, 2)})، نبضة BTC ${fmtNum(impulse, 1)}bp."
         }
+        if (opened == 0) {
+            val reasonText = refusalReason ?: "لا إشارة اجتازت كل العتبات في هذه الدقيقة."
+            when {
+                reasonText.contains("نبضة BTC ضعيفة") -> rejectImpulse += 1
+                reasonText.contains("الارتباط") -> rejectCorr += 1
+                reasonText.contains("الحافة") -> rejectEdge += 1
+                else -> rejectOther += 1
+            }
+            log("وكيل الرفض", reasonText)
+        }
+    }
+
+    private suspend fun refreshTrendIfStale() {
+        val now = System.currentTimeMillis()
+        if (trendCandles.isNotEmpty() && now - lastTrendFetchMs < 5 * 60_000L) return
+        try {
+            val fetched = coroutineScope {
+                SYMBOLS.map { sym ->
+                    async(Dispatchers.IO) {
+                        try {
+                            sym to MarketData.fetchCandlesInterval(sym, "15m", 200)
+                        } catch (e: Exception) {
+                            sym to null
+                        }
+                    }
+                }.map { it.await() }
+            }
+            val ok = fetched.filter { it.second != null }
+            if (ok.isNotEmpty()) {
+                val mergedTrend = HashMap(trendCandles)
+                for ((sym, list) in ok) {
+                    if (list != null) mergedTrend[sym] = list
+                }
+                trendCandles = mergedTrend
+                trendSignals = Engine.analyzeTrend(mergedTrend)
+                lastTrendFetchMs = now
+            }
+        } catch (e: Exception) {
+            // فشل جلب الاتجاه لا يعطّل محرك الدقيقة؛ تبقى الإشارات السابقة.
+        }
+    }
+
+    private fun evaluateTrendEntries() {
+        if (!trendEnabled || killSwitch || dailyHalted || !autoTrade) return
+        if (positions.size >= 3) return
+        val candidate = trendSignals.firstOrNull { sig ->
+            sig.direction != 0 && positions.none { it.symbol == sig.symbol }
+        } ?: return
+        openTrendPosition(candidate)
+    }
+
+    private fun openTrendPosition(sig: TrendSignal): Boolean {
+        val eq = equity()
+        val notional = Engine.notionalFor(eq, riskPct.coerceIn(0.1, 2.0), sig.stopPct)
+        if (notional < 10.0 || notional > cashAvailable()) return false
+        val entryExec = sig.price * (1.0 + sig.direction * SLIP_RATE)
+        val entryFee = notional * FEE_RATE
+        balance -= entryFee
+        val now = System.currentTimeMillis()
+        val dirText = if (sig.direction > 0) "شراء" else "بيع ورقي"
+        val reason = "محرك اتجاه تجريبي 15د — $dirText ${sig.symbol}: زخم ساعتين " +
+            "${fmtNum(sig.rocPct, 2)}%، EMA20 ${if (sig.direction > 0) "فوق" else "تحت"} EMA50، " +
+            "ATR ${fmtNum(sig.atrPct, 2)}%، حجم ${fmtMoney(notional)} بمخاطرة " +
+            "${fmtNum(riskPct, 2)}% ووقف ${fmtNum(sig.stopPct * 100, 2)}% وهدف ضعف الوقف."
+        positions = positions + Position(
+            engine = "اتجاه 15د",
+            symbol = sig.symbol,
+            direction = sig.direction,
+            entryPrice = entryExec,
+            qty = notional / entryExec,
+            notional = notional,
+            entryFee = entryFee,
+            entryTime = now,
+            expiryTime = now + Engine.TREND_EXPIRY_MIN * 60_000L,
+            stopPrice = entryExec * (1.0 - sig.direction * sig.stopPct),
+            takePrice = entryExec *
+                (1.0 + sig.direction * sig.stopPct * Engine.TREND_TAKE_MULT),
+            reason = reason
+        )
+        log("المنفّذ الورقي", "فتح مركز — $reason")
+        notifyEvent("فتح مركز ورقي $dirText ${sig.symbol} (اتجاه)", reason)
+        save()
+        return true
+    }
+
+    fun engineStats(engine: String): Triple<Int, Double, Double> {
+        val trades = closed.filter { it.engine == engine }
+        val wins = trades.count { it.netPnl > 0.0 }
+        val net = trades.sumOf { it.netPnl }
+        val winRate = if (trades.isEmpty()) 0.0 else wins * 100.0 / trades.size
+        val expectancy = if (trades.isEmpty()) 0.0 else net / trades.size
+        return Triple(trades.size, winRate, expectancy)
     }
 
     private fun refusalFor(sig: LeadLag): String? {
@@ -325,6 +458,7 @@ class BrainState(context: Context) {
             it.symbol == pos.symbol && it.entryTime == pos.entryTime
         }
         closed = (closed + ClosedTrade(
+            engine = pos.engine,
             symbol = pos.symbol,
             direction = pos.direction,
             entryPrice = pos.entryPrice,
@@ -338,7 +472,7 @@ class BrainState(context: Context) {
         val dirText = if (pos.direction > 0) "شراء" else "بيع ورقي"
         log(
             "المسجّل",
-            "أُغلق مركز $dirText ${pos.symbol} بسبب: $reason. " +
+            "أُغلق مركز $dirText ${pos.symbol} (${pos.engine}) بسبب: $reason. " +
                 "دخول ${fmtPrice(pos.entryPrice)} ← خروج ${fmtPrice(exitExec)}، " +
                 "صافي بعد الرسوم والانزلاق ${fmtMoney(net)}."
         )
@@ -387,6 +521,12 @@ class BrainState(context: Context) {
         equityHistory = listOf(1000.0)
         dailyHalted = false
         killSwitch = false
+        checksCount = 0
+        rejectImpulse = 0
+        rejectCorr = 0
+        rejectEdge = 0
+        rejectOther = 0
+        nearestSignal = "لا إشارة قريبة بعد."
         dayKey = todayKey()
         dayStartEquity = 1000.0
         lastEvaluatedCandleTime = 0L
@@ -397,40 +537,63 @@ class BrainState(context: Context) {
 
     fun updateSettings() {
         corrThreshold = corrThreshold.coerceIn(0.30, 0.90)
-        edgeThresholdBp = edgeThresholdBp.coerceIn(0.0, 30.0)
+        edgeThresholdBp = edgeThresholdBp.coerceIn(-20.0, 30.0)
         riskPct = riskPct.coerceIn(0.1, 2.0)
         save()
     }
 
     suspend fun runBacktest() {
         if (backtestRunning) return
-        if (candles.isEmpty()) {
-            backtestResult = BacktestResult(
-                trades = 0, wins = 0, winRate = 0.0, netPnl = 0.0,
-                finalEquity = 1000.0, expectancy = 0.0, maxDrawdownPct = 0.0,
-                candlesUsed = 0, note = "لا بيانات محمّلة بعد. حدّث الأسعار أولًا ثم شغّل الاختبار."
-            )
-            return
-        }
         backtestRunning = true
         try {
-            val snapshot = candles
             val corr = corrThreshold
             val edge = edgeThresholdBp
             val risk = riskPct
-            backtestResult = withContext(Dispatchers.Default) {
-                Engine.backtest(snapshot, corr, edge, risk)
+            // تاريخ 3 أيام بترقيم صفحات؛ عند الفشل نرجع للشموع المحمّلة.
+            var history: Map<String, List<Candle>> = candles
+            var historyNote = "على الشموع المحمّلة فقط (تعذر جلب تاريخ أطول)."
+            try {
+                val fetched = withContext(Dispatchers.IO) {
+                    val map = HashMap<String, List<Candle>>()
+                    for (sym in SYMBOLS) {
+                        map[sym] = MarketData.fetchHistory(sym, 3)
+                        Thread.sleep(250L)
+                    }
+                    map
+                }
+                if (fetched.values.all { it.size >= 1000 }) {
+                    history = fetched
+                    historyNote = "على تاريخ 3 أيام محمّل الآن (${fetched["BTC"]?.size ?: 0} شمعة دقيقة)."
+                }
+            } catch (e: Exception) {
+                // يبقى الاحتياطي: الشموع المحمّلة.
             }
-            val result = backtestResult
-            if (result != null) {
-                log(
-                    "الاختبار الرجعي",
-                    "انتهى الاختبار على ${result.candlesUsed} شمعة: ${result.trades} صفقة، " +
-                        "فوز ${fmtNum(result.winRate, 1)}%، صافي ${fmtMoney(result.netPnl)} بعد التكاليف. " +
-                        "نتيجة تاريخية لا تثبت ربحية."
+            if (history.isEmpty()) {
+                backtestResult = BacktestResult(
+                    trades = 0, wins = 0, winRate = 0.0, netPnl = 0.0,
+                    finalEquity = 1000.0, expectancy = 0.0, maxDrawdownPct = 0.0,
+                    candlesUsed = 0, note = "لا بيانات بعد. حدّث الأسعار أولًا ثم شغّل الاختبار."
                 )
-                save()
+                return
             }
+            val snapshot = history
+            val results = withContext(Dispatchers.Default) {
+                Engine.backtest(snapshot, corr, edge, risk) to
+                    Engine.backtestTrend(snapshot, risk)
+            }
+            backtestResult = results.first
+            trendBacktestResult = results.second
+            log(
+                "الاختبار الرجعي",
+                "Lead-Lag $historyNote ${results.first.trades} صفقة، " +
+                    "فوز ${fmtNum(results.first.winRate, 1)}%، صافي ${fmtMoney(results.first.netPnl)}، " +
+                    "عائد متوقع/صفقة ${fmtMoney(results.first.expectancy)}. " +
+                    "اتجاه 15د تجريبي: ${results.second.trades} صفقة، " +
+                    "فوز ${fmtNum(results.second.winRate, 1)}%، صافي ${fmtMoney(results.second.netPnl)}، " +
+                    "عائد متوقع/صفقة ${fmtMoney(results.second.expectancy)}. " +
+                    "نتائج تاريخية لا تثبت ربحية."
+            )
+            save()
         } finally {
             backtestRunning = false
         }
@@ -466,9 +629,18 @@ class BrainState(context: Context) {
             root.put("lastUpdate", lastUpdate)
             root.put("backgroundEnabled", backgroundEnabled)
             root.put("tradeNotifications", tradeNotifications)
+            root.put("trendEnabled", trendEnabled)
+            root.put("checksCount", checksCount)
+            root.put("rejectImpulse", rejectImpulse)
+            root.put("rejectCorr", rejectCorr)
+            root.put("rejectEdge", rejectEdge)
+            root.put("rejectOther", rejectOther)
+            root.put("nearestSignal", nearestSignal)
+            root.put("lastTrendCandleTime", lastTrendCandleTime)
             val posArr = JSONArray()
             for (pos in positions) {
                 val obj = JSONObject()
+                obj.put("engine", pos.engine)
                 obj.put("symbol", pos.symbol)
                 obj.put("direction", pos.direction)
                 obj.put("entryPrice", pos.entryPrice)
@@ -486,6 +658,7 @@ class BrainState(context: Context) {
             val closedArr = JSONArray()
             for (trade in closed) {
                 val obj = JSONObject()
+                obj.put("engine", trade.engine)
                 obj.put("symbol", trade.symbol)
                 obj.put("direction", trade.direction)
                 obj.put("entryPrice", trade.entryPrice)
@@ -525,8 +698,8 @@ class BrainState(context: Context) {
             val raw = prefs.getString("state_json", null) ?: return
             val root = JSONObject(raw)
             balance = root.optDouble("balance", 1000.0)
-            corrThreshold = root.optDouble("corrThreshold", 0.60).coerceIn(0.30, 0.90)
-            edgeThresholdBp = root.optDouble("edgeThresholdBp", 5.0).coerceIn(0.0, 30.0)
+            corrThreshold = root.optDouble("corrThreshold", CALIBRATED_CORR).coerceIn(0.30, 0.90)
+            edgeThresholdBp = root.optDouble("edgeThresholdBp", CALIBRATED_EDGE_BP).coerceIn(-20.0, 30.0)
             riskPct = root.optDouble("riskPct", 0.5).coerceIn(0.1, 2.0)
             autoTrade = root.optBoolean("autoTrade", true)
             killSwitch = root.optBoolean("killSwitch", false)
@@ -535,12 +708,21 @@ class BrainState(context: Context) {
             dayStartEquity = root.optDouble("dayStartEquity", 1000.0)
             lastEvaluatedCandleTime = root.optLong("lastEvaluatedCandleTime", 0L)
             lastUpdate = root.optLong("lastUpdate", 0L)
+            trendEnabled = root.optBoolean("trendEnabled", true)
+            checksCount = root.optInt("checksCount", 0)
+            rejectImpulse = root.optInt("rejectImpulse", 0)
+            rejectCorr = root.optInt("rejectCorr", 0)
+            rejectEdge = root.optInt("rejectEdge", 0)
+            rejectOther = root.optInt("rejectOther", 0)
+            nearestSignal = root.optString("nearestSignal", "لا إشارة قريبة بعد.")
+            lastTrendCandleTime = root.optLong("lastTrendCandleTime", 0L)
             val posArr = root.optJSONArray("positions") ?: JSONArray()
             val loadedPositions = ArrayList<Position>()
             for (i in 0 until posArr.length()) {
                 val obj = posArr.getJSONObject(i)
                 loadedPositions.add(
                     Position(
+                        engine = obj.optString("engine", "Lead-Lag"),
                         symbol = obj.getString("symbol"),
                         direction = obj.getInt("direction"),
                         entryPrice = obj.getDouble("entryPrice"),
@@ -562,6 +744,7 @@ class BrainState(context: Context) {
                 val obj = closedArr.getJSONObject(i)
                 loadedClosed.add(
                     ClosedTrade(
+                        engine = obj.optString("engine", "Lead-Lag"),
                         symbol = obj.getString("symbol"),
                         direction = obj.getInt("direction"),
                         entryPrice = obj.getDouble("entryPrice"),
