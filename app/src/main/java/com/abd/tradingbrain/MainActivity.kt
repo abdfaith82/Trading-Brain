@@ -128,7 +128,7 @@ fun TradingBrainApp() {
                         color = TextColor
                     )
                     Text(
-                        text = "لوحة وكلاء للتداول الورقي: Lead-Lag + اتجاه 15د تجريبي + وكيل رفض + سجل تدقيق",
+                        text = "مختبر تداول ورقي شفاف إحصائيًا: يقيس ويشرح كل قرار ويعرض عدم اليقين — Lead-Lag ظل تعليمي، اتجاه 15د تجريبي",
                         fontSize = 13.sp,
                         color = MutedColor
                     )
@@ -139,9 +139,9 @@ fun TradingBrainApp() {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "تنبيه صريح: هذا تداول ورقي تعليمي فقط. لا تنفيذ حقيقي في هذه النسخة، " +
-                                "لا مفاتيح منصات، ولا أرباح مضمونة. أرقام الفيديوهات التسويقية غير مثبتة، " +
-                                "وهذا التطبيق يقيس بدل أن يَعِد. مع تفعيل الخلفية يستمر القياس والتداول الورقي والشاشة مطفأة.",
+                            text = "شارة دائمة: ورقي — لا أموال حقيقية. لا تنفيذ حقيقي، لا مفاتيح منصات، " +
+                                "لا حفظ أموال، لا توصيات شخصية، ولا أرباح مضمونة. هذا مختبر قياس وشرح، " +
+                                "لا بوت ربح. مع تفعيل الخلفية يستمر القياس والشاشة مطفأة.",
                             fontSize = 13.sp,
                             color = Color(0xFFFDE68A),
                             modifier = Modifier.padding(12.dp)
@@ -256,6 +256,8 @@ fun TradingBrainApp() {
                     PositionsSection(state = state)
                     SettingsSection(state = state)
                     StatsSection(state = state)
+                    ConfidenceSection(state = state)
+                    BreakersSection(state = state)
 
                     SectionCard(title = "الاختبار الرجعي (Backtest)") {
                         Text(
@@ -310,7 +312,10 @@ fun TradingBrainApp() {
                         }
                     }
 
+                    LongBacktestSection(state = state, scope = scope)
+                    ExperimentsSection(state = state)
                     AuditSection(state = state)
+                    DisclosuresSection()
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -320,14 +325,14 @@ fun TradingBrainApp() {
                             onClick = {
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "سجل تدقيق عقل التداول")
-                                    putExtra(Intent.EXTRA_TEXT, state.auditText())
+                                    putExtra(Intent.EXTRA_SUBJECT, "تصدير مختبر عقل التداول")
+                                    putExtra(Intent.EXTRA_TEXT, state.exportText())
                                 }
-                                ctx.startActivity(Intent.createChooser(intent, "مشاركة سجل التدقيق"))
+                                ctx.startActivity(Intent.createChooser(intent, "مشاركة التصدير النصي"))
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(text = "مشاركة سجل التدقيق")
+                            Text(text = "تصدير نصي شامل")
                         }
                         OutlinedButton(
                             onClick = {
@@ -341,6 +346,37 @@ fun TradingBrainApp() {
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(text = if (confirmReset) "تأكيد إعادة التعيين؟" else "إعادة تعيين 1000$")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/csv"
+                                    putExtra(Intent.EXTRA_SUBJECT, "صفقات عقل التداول CSV")
+                                    putExtra(Intent.EXTRA_TEXT, state.exportCsv())
+                                }
+                                ctx.startActivity(Intent.createChooser(intent, "مشاركة CSV"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(text = "تصدير CSV")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_SUBJECT, "تصدير عقل التداول JSON")
+                                    putExtra(Intent.EXTRA_TEXT, state.exportJson())
+                                }
+                                ctx.startActivity(Intent.createChooser(intent, "مشاركة JSON"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(text = "تصدير JSON")
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -479,10 +515,11 @@ fun PricesSection(state: BrainState) {
 
 @Composable
 fun LeadLagSection(state: BrainState) {
-    SectionCard(title = "محرك Lead-Lag — BTC يقود والبدائل تلحق") {
+    SectionCard(title = "Lead-Lag — ظل تعليمي (لا صفقات)") {
         Text(
-            text = "ρ الارتباط، β البيتا، k* أفضل تأخر بالدقائق (بيانات دقيقة)، " +
-                "والحافة بعد خصم الحركة الحاصلة وتكاليف 14bp ذهابًا وإيابًا.",
+            text = "موقوف كصفقات في v2.0: تأخره الحقيقي بالثواني، وبياناتنا بالدقائق، " +
+                "فلا يجتاز تكاليف 14bp كما أظهرت المعايرة. يبقى مقياس تباعد وجودة بيانات: " +
+                "ρ الارتباط، β البيتا، k* التأخر، والحافة بعد التكاليف — للشرح فقط.",
             fontSize = 12.sp,
             color = MutedColor
         )
@@ -536,9 +573,9 @@ fun LeadLagSection(state: BrainState) {
 fun TrendSection(state: BrainState) {
     SectionCard(title = "محرك اتجاه 15 دقيقة — تجريبي") {
         Text(
-            text = "زخم ساعتين (0.3%+) مع EMA20/EMA50 ووقف ATR. معايرة 28 يومًا: " +
-                "Lead-Lag خاسر بعد التكاليف في نصفي الفترة فبقي صارمًا كمراقب، " +
-                "وهذا المحرك تجريبي بإحصاءات منفصلة وغير مثبت الربحية.",
+            text = "زخم ساعتين (0.3%+) مع EMA20/EMA50 ووقف ATR. يبقى تجريبيًا موسومًا " +
+                "بإحصاءات منفصلة وبطاقة ثقة، وغير مثبت الربحية؛ قواطع المخاطر تمنع " +
+                "مراكزه عند قدم البيانات أو تعرض العنقود أو التراجع.",
             fontSize = 12.sp,
             color = MutedColor
         )
@@ -732,7 +769,7 @@ fun SettingsSection(state: BrainState) {
                 checked = state.autoTrade,
                 onCheckedChange = { value ->
                     state.autoTrade = value
-                    state.save()
+                    state.noteToggleChange()
                 }
             )
         }
@@ -750,7 +787,7 @@ fun SettingsSection(state: BrainState) {
                 checked = state.trendEnabled,
                 onCheckedChange = { value ->
                     state.trendEnabled = value
-                    state.save()
+                    state.noteToggleChange()
                 }
             )
         }
@@ -1033,6 +1070,212 @@ fun BackgroundSection(state: BrainState, onRequestNotificationPermission: () -> 
             text = "الثمن بصراحة: استهلاك بطارية وبيانات إضافي بسيط (جلب أسعار كل دقيقة)، " +
                 "وبعض شركات الهواتف قد توقف الخدمة رغم ذلك.",
             fontSize = 11.sp,
+            color = MutedColor
+        )
+    }
+}
+
+
+@Composable
+fun ConfidenceSection(state: BrainState) {
+    SectionCard(title = "بطاقة الثقة الإحصائية — الحكم الصريح") {
+        Text(
+            text = "نسبة الفوز بفترة Wilson 95%، والعائد المتوقع بفترة Bootstrap 95% " +
+                "(2000 إعادة معاينة، بذرة ثابتة قابلة لإعادة الحساب).",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        for (card in state.confidenceCards()) {
+            Text(
+                text = "${card.engine}: ${card.trades} صفقة — فوز ${fmtNum(card.winRatePct, 1)}% " +
+                    "[${fmtNum(card.winLowPct, 1)}، ${fmtNum(card.winHighPct, 1)}]",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextColor
+            )
+            Text(
+                text = "عائد متوقع/صفقة ${fmtMoney(card.expectancy)} " +
+                    "[${fmtMoney(card.expLow)}، ${fmtMoney(card.expHigh)}]",
+                fontSize = 13.sp,
+                color = MutedColor
+            )
+            Text(text = card.verdict, fontSize = 13.sp, color = AmberColor)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        Text(
+            text = "Kelly معطّل (صفر) ما دامت فترة ثقة الحافة تشمل الصفر؛ " +
+                "الحجم الحالي بقاعدة مخاطرة ثابتة صغيرة، لا بمعادلة Kelly.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+    }
+}
+
+@Composable
+fun BreakersSection(state: BrainState) {
+    SectionCard(title = "قواطع المخاطر") {
+        val block = state.entryBlockReason()
+        Text(
+            text = if (block == null) {
+                "لا قاطع مفعّل الآن — المراكز التجريبية مسموحة ضمن الحدود."
+            } else {
+                "قاطع مفعّل: $block"
+            },
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (block == null) GreenColor else RedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        AgentRow(
+            name = "قاطع البيانات",
+            desc = "قدم الشموع أو نقص العملات أو فجواتها يوقف المراكز الجديدة مع شرح."
+        )
+        AgentRow(
+            name = "قاطع العنقود/بيتا",
+            desc = "التعرض الحالي بوزن بيتا ${fmtNum(state.betaExposurePct(), 0)}% من الرصيد؛ الحد 50%."
+        )
+        AgentRow(
+            name = "سلم التراجع",
+            desc = "التراجع من القمة ${fmtNum(state.drawdownFromPeakPct(), 1)}%؛ عند 5% تُنصّف " +
+                "المخاطرة (الحالية الفعلية ${fmtNum(state.effectiveRiskPct(), 2)}%) وعند 10% تتوقف المراكز الجديدة."
+        )
+        AgentRow(
+            name = "حدود ثابتة",
+            desc = "مخاطرة 0.5% افتراضيًا وبحد أقصى 2%، خسارة يومية 2%، بلا رافعة، إيقاف فوري."
+        )
+    }
+}
+
+@Composable
+fun LongBacktestSection(state: BrainState, scope: kotlinx.coroutines.CoroutineScope) {
+    SectionCard(title = "اختبار سنوات Walk-forward — بحثي") {
+        Text(
+            text = "شموع يومية طويلة (حتى 1000 يوم ≈ 2.7 سنة من Binance Vision، والمدى الفعلي " +
+                "يُعرض كما حُمّل) لاتجاه يومي بحثي — ليس محرك 15د الحي. تدريب 180 يومًا " +
+                "لاختيار عتبة الزخم، حجب Purge/Embargo خمسة أيام، اختبار 90 يومًا، " +
+                "حساسية تكاليف ×0.5 إلى ×3، ومرجعا شراء واحتفاظ BTC وسلة.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = { scope.launch { state.runLongBacktest() } },
+            enabled = !state.longBacktestRunning,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (state.longBacktestRunning) {
+                    "جارٍ جلب السنوات والاختبار…"
+                } else {
+                    "تشغيل اختبار السنوات"
+                }
+            )
+        }
+        val result = state.longBacktestResult
+        if (result != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "${result.daysUsed} يوم، ${result.symbolsUsed} عملات، ${result.windows} نافذة — " +
+                    "صفقات اختبار ${result.trades}، فوز ${fmtNum(result.winRatePct, 1)}%، " +
+                    "صافي ${fmtMoney(result.netPnl)} (${fmtNum(result.strategyPct, 1)}%)",
+                fontSize = 14.sp,
+                color = TextColor
+            )
+            Text(
+                text = "عائد متوقع/صفقة ${fmtMoney(result.expectancy)} " +
+                    "[${fmtMoney(result.expLow)}، ${fmtMoney(result.expHigh)}] Bootstrap 95%",
+                fontSize = 13.sp,
+                color = MutedColor
+            )
+            Text(
+                text = "Sharpe ${fmtNum(result.sharpe, 2)} — Sortino ${fmtNum(result.sortino, 2)} — " +
+                    "Calmar ${fmtNum(result.calmar, 2)} — أقصى تراجع ${fmtNum(result.maxDrawdownPct, 1)}%",
+                fontSize = 13.sp,
+                color = MutedColor
+            )
+            Text(
+                text = "مرجع شراء واحتفاظ: BTC ${fmtNum(result.benchBtcPct, 1)}% — " +
+                    "سلة متساوية ${fmtNum(result.benchBasketPct, 1)}% (كامل المدى المحمّل)",
+                fontSize = 13.sp,
+                color = MutedColor
+            )
+            for ((mult, net) in result.costSensitivity) {
+                Text(
+                    text = "حساسية التكاليف ×${fmtNum(mult, 1)}: صافي ${fmtMoney(net)}",
+                    fontSize = 12.sp,
+                    color = if (net >= 0.0) GreenColor else RedColor
+                )
+            }
+            Text(text = result.note, fontSize = 12.sp, color = AmberColor)
+        }
+    }
+}
+
+@Composable
+fun ExperimentsSection(state: BrainState) {
+    SectionCard(title = "سجل التجارب") {
+        Text(
+            text = "كل تغيير إعدادات أو عتبات أو اختبار يُسجل هنا بتاريخه، " +
+                "حتى لا تُخفى المحاولات الفاشلة ولا تُعاد كتابة التاريخ.",
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (state.experiments.isEmpty()) {
+            Text(text = "لا تجارب مسجلة بعد.", fontSize = 13.sp, color = MutedColor)
+            return@SectionCard
+        }
+        for (entry in state.experiments.takeLast(40).reversed()) {
+            Text(
+                text = "${fmtTime(entry.time)} [${entry.kind}] ${entry.detail}",
+                fontSize = 12.sp,
+                color = MutedColor,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun DisclosuresSection() {
+    SectionCard(title = "حول / إفصاحات وخصوصية") {
+        Text(
+            text = "ما هذا؟ مختبر تداول ورقي تعليمي شفاف إحصائيًا. كل المراكز محاكاة محلية " +
+                "على هاتفك بأسعار عامة حية؛ لا تُرسل أوامر لأي منصة.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "ما ليس هذا؟ ليس منصة تداول ولا محفظة ولا وسيطًا. لا يحفظ أموالًا أو عملات، " +
+                "لا يطلب مفاتيح API ولا كلمات مرور منصات، لا يدير أموال الغير، " +
+                "ولا يقدم توصيات شخصية أو إشارات رابحة. لا رافعة ولا نسخ صفقات.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "المخاطر: الأداء الورقي لا يتنبأ بالأداء الحقيقي. التداول الحقيقي بالعملات " +
+                "الرقمية عالي المخاطر وقد تخسر كل رأس مالك. لا محرك في هذا التطبيق " +
+                "مثبت الحافة ما دامت بطاقة الثقة تقول ذلك صراحة.",
+            fontSize = 13.sp,
+            color = AmberColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "الخصوصية: لا حساب ولا تسجيل دخول. لا يجمع التطبيق بيانات شخصية ولا يرسلها " +
+                "لأي خادم تابع لنا؛ يتصل فقط بمصادر أسعار عامة (Binance Vision وCoinbase) " +
+                "لجلب شموع، وتبقى حالتك وسجلاتك على جهازك حتى تشاركها أنت بنفسك. " +
+                "لا إعلانات ولا أدوات تتبع في هذه النسخة.",
+            fontSize = 13.sp,
+            color = TextColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "البيانات: أسعار عامة قد تتأخر أو تنقطع؛ قواطع البيانات توقف المراكز " +
+                "الجديدة عند قدمها. الاحتمال العادل تقدير نموذجي داخلي، ليس سعر سوق.",
+            fontSize = 12.sp,
             color = MutedColor
         )
     }

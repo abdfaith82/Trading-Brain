@@ -140,7 +140,11 @@ object MarketData {
     }
 
     fun fetchCandlesInterval(symbol: String, interval: String, limit: Int): List<Candle> {
-        val intervalMs = if (interval == "15m") 15 * 60_000L else 60_000L
+        val intervalMs = when (interval) {
+            "15m" -> 15 * 60_000L
+            "1d" -> 86_400_000L
+            else -> 60_000L
+        }
         try {
             return closedOnly(fetchBinanceVision(symbol, limit, interval), intervalMs)
         } catch (primary: Exception) {
@@ -168,7 +172,7 @@ object MarketData {
             conn.connectTimeout = 10000
             conn.readTimeout = 10000
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
+            conn.setRequestProperty("User-Agent", "TradingBrain/2.0 (paper trading, educational)")
             conn.setRequestProperty("Accept", "application/json")
             try {
                 val code = conn.responseCode
@@ -201,15 +205,26 @@ object MarketData {
         return closed
     }
 
+    // شموع يومية طويلة للاختبار الرجعي البحثي: طلب واحد بحد 1000 شمعة
+    // (~2.7 سنة) من Binance Vision، واحتياطي Coinbase (حدّه اليومي أقصر).
+    // المدى الفعلي المحمّل يُعرض في الواجهة كما هو، بلا ادعاء سنوات أكثر.
+    fun fetchDailyHistory(symbol: String): List<Candle> {
+        return fetchCandlesInterval(symbol, "1d", 1000)
+    }
+
     private fun fetchCoinbase(symbol: String, limit: Int, interval: String = "1m"): List<Candle> {
         // صيغة Coinbase: [timeSec, low, high, open, close, volume] تنازليًا.
-        val granularity = if (interval == "15m") 900 else 60
+        val granularity = when (interval) {
+            "15m" -> 900
+            "1d" -> 86400
+            else -> 60
+        }
         val url = URL("https://api.exchange.coinbase.com/products/$symbol-USD/candles?granularity=$granularity")
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
         conn.requestMethod = "GET"
-        conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
+        conn.setRequestProperty("User-Agent", "TradingBrain/2.0 (paper trading, educational)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -245,7 +260,7 @@ object MarketData {
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
         conn.requestMethod = "GET"
-        conn.setRequestProperty("User-Agent", "TradingBrain/1.2 (paper trading, educational)")
+        conn.setRequestProperty("User-Agent", "TradingBrain/2.0 (paper trading, educational)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode

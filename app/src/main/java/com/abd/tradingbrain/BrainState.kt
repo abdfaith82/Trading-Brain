@@ -15,6 +15,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import java.util.concurrent.atomic.AtomicBoolean
 
 // عتبات معايرة v1.2 (28 يومًا، انظر analysis/calibration_results.json).
@@ -48,6 +49,11 @@ class BrainState(context: Context) {
     var rejectEdge by mutableStateOf(0)
     var rejectOther by mutableStateOf(0)
     var nearestSignal by mutableStateOf("لا إشارة قريبة بعد.")
+    var experiments by mutableStateOf<List<ExperimentEntry>>(emptyList())
+    var longBacktestResult by mutableStateOf<LongBacktestResult?>(null)
+    var longBacktestRunning by mutableStateOf(false)
+    var dataBreaker by mutableStateOf("")
+    var peakEquity by mutableStateOf(1000.0)
 
     var corrThreshold by mutableStateOf(CALIBRATED_CORR)
     var edgeThresholdBp by mutableStateOf(CALIBRATED_EDGE_BP)
@@ -71,6 +77,8 @@ class BrainState(context: Context) {
     private var lastTrendCandleTime: Long = 0L
     private var lastTrendFetchMs: Long = 0L
     private var trendCandles: Map<String, List<Candle>> = emptyMap()
+    private var settingsSnapshot: String = ""
+    private var gapBlockEntries: Boolean = false
 
     init {
         load()
@@ -90,6 +98,76 @@ class BrainState(context: Context) {
                     "وأُضيف محرك اتجاه 15 دقيقة تجريبي بإحصاءات منفصلة."
             )
             save()
+        }
+        // ترحيل v2.0 مرة واحدة: إعادة تموضع لمختبر ورقي شفاف، وLead-Lag
+        // للظل التعليمي فقط. الرصيد والمراكز المفتوحة والسجل لا تُمس،
+        // والمراكز القديمة تُدار حتى إغلاقها الطبيعي.
+        if (!prefs.getBoolean("v20_migrated", false)) {
+            prefs.edit().putBoolean("v20_migrated", true).apply()
+            log(
+                "مختبر v2.0",
+                "أصبح التطبيق مختبر تداول ورقي شفافًا إحصائيًا. أُوقف Lead-Lag كصفقات " +
+                    "(ظل تعليمي: إشارات وعدادات فقط) لأن المعايرة والبحث أظهرا أن تأخره " +
+                    "بالدقائق لا يجتاز التكاليف. محرك اتجاه 15د يبقى تجريبيًا موسومًا. " +
+                    "أُضيفت بطاقة ثقة وسجل تجارب وقواطع مخاطر واختبار سنوات Walk-forward."
+            )
+            recordExperiment("ترحيل v2.0", "Lead-Lag إلى الظل؛ بطاقة ثقة وسجل تجارب وقواطع واختبار طويل.")
+            save()
+        }
+        settingsSnapshot = settingsText()
+    }
+
+    fun recordExperiment(kind: String, detail: String) {
+        experiments = (experiments + ExperimentEntry(System.currentTimeMillis(), kind, detail))
+            .takeLast(200)
+    }
+
+    private fun settingsText(): String {
+        return "ρ=${fmtNum(corrThreshold, 2)}، حافة=${fmtNum(edgeThresholdBp, 1)}bp، " +
+            "مخاطرة=${fmtNum(riskPct, 2)}%، تلقائي=$autoTrade، اتجاه15د=$trendEnabled"
+    }
+
+    fun confidenceCards(): List<ConfidenceCard> {
+        return listOf(
+            Stats.confidenceCard("Lead-Lag (ظل)", closed.filter { it.engine == "Lead-Lag" }),
+            Stats.confidenceCard("اتجاه 15د تجريبي", closed.filter { it.engine == "اتجاه 15د" })
+        )
+    }
+
+    // تعرض العنقود المترابط بوزن بيتا مقابل BTC، لا عدد مراكز فقط.
+    fun betaExposurePct(): Double {
+        val eq = equity()
+        if (eq <= 0.0) return 0.0
+        var exposure = 0.0
+        for (pos in positions) {
+            val beta = if (pos.symbol == "BTC") 1.0
+            else signals.firstOrNull { it.symbol == pos.symbol }?.beta ?: 1.0
+            exposure += kotlin.math.abs(pos.direction * pos.notional * beta)
+        }
+        return exposure / eq * 100.0
+    }
+
+    fun drawdownFromPeakPct(): Double {
+        if (peakEquity <= 0.0) return 0.0
+        return max(0.0, (peakEquity - equity()) / peakEquity * 100.0)
+    }
+
+    // سلم تراجع: عند 5% تُنصّف المخاطرة، وعند 10% تتوقف المراكز الجديدة.
+    fun effectiveRiskPct(): Double {
+        val dd = drawdownFromPeakPct()
+        return if (dd >= 5.0) riskPct.coerceIn(0.1, 2.0) / 2.0
+        else riskPct.coerceIn(0.1, 2.0)
+    }
+
+    fun entryBlockReason(): String? {
+        val dd = drawdownFromPeakPct()
+        return when {
+            dataBreaker.isNotEmpty() -> dataBreaker
+            gapBlockEntries -> "انقطاع حديث في التشغيل/البيانات؛ لا صفقات بأثر رجعي هذا التحديث."
+            dd >= 10.0 -> "قاطع التراجع: تراجع ${fmtNum(dd, 1)}% من القمة (≥10%)؛ لا مراكز جديدة."
+            betaExposurePct() >= 50.0 ->
+                "قاطع العنقود: التعرض بوزن بيتا ${fmtNum(betaExposurePct(), 0)}% من الرصيد (حد 50%)."
+            else -> null
         }
     }
 
@@ -182,7 +260,37 @@ class BrainState(context: Context) {
             }
             candles = merged
             signals = Engine.analyze(merged)
-            lastUpdate = System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            gapBlockEntries = lastUpdate > 0L && nowMs - lastUpdate > 5 * 60_000L
+            if (gapBlockEntries) {
+                log(
+                    "قاطع البيانات",
+                    "فجوة تشغيل/بيانات أطول من 5 دقائق؛ لن تُفتح صفقات بأثر رجعي " +
+                        "في هذا التحديث، والمراكز المفتوحة تُدار فقط."
+                )
+            }
+            // قاطع بيانات: قدم آخر شمعة BTC أو نقص العملات أو فجوة شموع.
+            val btcList = merged["BTC"]
+            val btcAgeMin = if (btcList.isNullOrEmpty()) Long.MAX_VALUE
+            else (nowMs - (btcList.last().time + 60_000L)) / 60_000L
+            var gapFound = false
+            if (!btcList.isNullOrEmpty() && btcList.size >= 3) {
+                val tail = btcList.takeLast(5)
+                for (i in 1 until tail.size) {
+                    if (tail[i].time - tail[i - 1].time > 120_000L) gapFound = true
+                }
+            }
+            dataBreaker = when {
+                ok.size < SYMBOLS.size ->
+                    "قاطع البيانات: وصلت ${ok.size} من ${SYMBOLS.size} عملات؛ لا مراكز جديدة حتى تكتمل البيانات."
+                btcAgeMin > 5L ->
+                    "قاطع البيانات: آخر شمعة BTC مغلقة عمرها $btcAgeMin دقيقة؛ لا مراكز جديدة."
+                gapFound ->
+                    "قاطع البيانات: فجوة في شموع BTC الأخيرة؛ لا مراكز جديدة هذا التحديث."
+                else -> ""
+            }
+            lastUpdate = nowMs
+            if (equity() > peakEquity) peakEquity = equity()
             status = if (ok.size == SYMBOLS.size) {
                 "متصل — بيانات حية عامة (Binance Vision، واحتياطي Coinbase) بلا مفتاح."
             } else {
@@ -253,6 +361,8 @@ class BrainState(context: Context) {
         }
     }
 
+    // Lead-Lag في v2.0 ظل تعليمي فقط: تُحسب الإشارات والعدادات وأقرب
+    // إشارة ويُشرح الرفض، لكن لا تُفتح أي صفقة منه أبدًا.
     private fun evaluateEntries() {
         val impulse = signals.firstOrNull()?.impulseBp ?: 0.0
         val scanned = if (abs(impulse) >= 4.0) signals.size else 0
@@ -261,6 +371,9 @@ class BrainState(context: Context) {
         var opened = 0
 
         when {
+            true -> refusalReason =
+                "Lead-Lag ظل تعليمي في v2.0: يُراقب ويُشرح ولا يفتح صفقات، " +
+                    "لأن تأخر الدقائق لا يجتاز تكاليف 14bp كما أظهرت المعايرة والبحث."
             killSwitch -> refusalReason = "زر الإيقاف الفوري مفعّل؛ لا صفقات جديدة."
             dailyHalted -> refusalReason = "حد الخسارة اليومي 2% أوقف التداول لهذا اليوم."
             !autoTrade -> refusalReason = "التداول الورقي التلقائي متوقف من الإعدادات؛ الإشارات للعرض فقط."
@@ -288,8 +401,8 @@ class BrainState(context: Context) {
         pipelineSummary =
             "الماسح: $scanned فرصة مرشحة (نبضة BTC ${fmtNum(impulse, 1)}bp) ← " +
                 "فاحص المخاطر: $corrPassed اجتازت عتبة الارتباط ← " +
-                "وكيل الرفض: ${if (opened > 0) "سمح بصفقة واحدة" else "رفض الكل"} ← " +
-                "المنفّذ الورقي: $opened مركز جديد"
+                "وكيل الرفض: ظل تعليمي، لا صفقات Lead-Lag ← " +
+                "المنفّذ الورقي: 0 من Lead-Lag (ظل)"
         checksCount += 1
         val best = signals.maxByOrNull { it.edgeBp }
         if (best != null) {
@@ -299,10 +412,11 @@ class BrainState(context: Context) {
         }
         if (opened == 0) {
             val reasonText = refusalReason ?: "لا إشارة اجتازت كل العتبات في هذه الدقيقة."
+            val bestSig = signals.maxByOrNull { it.edgeBp }
             when {
-                reasonText.contains("نبضة BTC ضعيفة") -> rejectImpulse += 1
-                reasonText.contains("الارتباط") -> rejectCorr += 1
-                reasonText.contains("الحافة") -> rejectEdge += 1
+                abs(impulse) < 4.0 -> rejectImpulse += 1
+                bestSig != null && bestSig.corr < corrThreshold -> rejectCorr += 1
+                bestSig != null && bestSig.edgeBp < edgeThresholdBp -> rejectEdge += 1
                 else -> rejectOther += 1
             }
             log("وكيل الرفض", reasonText)
@@ -341,6 +455,11 @@ class BrainState(context: Context) {
 
     private fun evaluateTrendEntries() {
         if (!trendEnabled || killSwitch || dailyHalted || !autoTrade) return
+        val block = entryBlockReason()
+        if (block != null) {
+            log("قواطع المخاطر", "مُنع مركز اتجاه جديد: $block")
+            return
+        }
         if (positions.size >= 3) return
         val candidate = trendSignals.firstOrNull { sig ->
             sig.direction != 0 && positions.none { it.symbol == sig.symbol }
@@ -350,8 +469,19 @@ class BrainState(context: Context) {
 
     private fun openTrendPosition(sig: TrendSignal): Boolean {
         val eq = equity()
-        val notional = Engine.notionalFor(eq, riskPct.coerceIn(0.1, 2.0), sig.stopPct)
+        val notional = Engine.notionalFor(eq, effectiveRiskPct(), sig.stopPct)
         if (notional < 10.0 || notional > cashAvailable()) return false
+        val candBeta = if (sig.symbol == "BTC") 1.0
+        else signals.firstOrNull { it.symbol == sig.symbol }?.beta ?: 1.0
+        val projected = betaExposurePct() +
+            kotlin.math.abs(notional * candBeta) / max(1.0, eq) * 100.0
+        if (projected > 50.0) {
+            log(
+                "قاطع العنقود",
+                "رُفض مركز ${sig.symbol}: التعرض بوزن بيتا سيصبح ${fmtNum(projected, 0)}% (حد 50%)."
+            )
+            return false
+        }
         val entryExec = sig.price * (1.0 + sig.direction * SLIP_RATE)
         val entryFee = notional * FEE_RATE
         balance -= entryFee
@@ -529,8 +659,11 @@ class BrainState(context: Context) {
         nearestSignal = "لا إشارة قريبة بعد."
         dayKey = todayKey()
         dayStartEquity = 1000.0
+        peakEquity = 1000.0
+        dataBreaker = ""
         lastEvaluatedCandleTime = 0L
         audit = emptyList()
+        recordExperiment("إعادة تعيين", "حساب ورقي جديد 1000$؛ سجل التجارب محفوظ عمدًا.")
         log("مراقب الرصيد", "أُعيد تعيين الحساب الورقي إلى 1000$ ومسح المراكز والصفقات السابقة.")
         save()
     }
@@ -539,6 +672,21 @@ class BrainState(context: Context) {
         corrThreshold = corrThreshold.coerceIn(0.30, 0.90)
         edgeThresholdBp = edgeThresholdBp.coerceIn(-20.0, 30.0)
         riskPct = riskPct.coerceIn(0.1, 2.0)
+        val nowText = settingsText()
+        if (settingsSnapshot.isNotEmpty() && nowText != settingsSnapshot) {
+            recordExperiment("تغيير إعدادات", "من [$settingsSnapshot] إلى [$nowText].")
+            log("سجل التجارب", "تغيّرت الإعدادات: $nowText")
+        }
+        settingsSnapshot = nowText
+        save()
+    }
+
+    fun noteToggleChange() {
+        val nowText = settingsText()
+        if (settingsSnapshot.isNotEmpty() && nowText != settingsSnapshot) {
+            recordExperiment("تغيير إعدادات", "من [$settingsSnapshot] إلى [$nowText].")
+        }
+        settingsSnapshot = nowText
         save()
     }
 
@@ -599,9 +747,142 @@ class BrainState(context: Context) {
         }
     }
 
+    suspend fun runLongBacktest() {
+        if (longBacktestRunning) return
+        longBacktestRunning = true
+        try {
+            val risk = riskPct
+            val fetched = withContext(Dispatchers.IO) {
+                val map = HashMap<String, List<Candle>>()
+                for (sym in SYMBOLS) {
+                    try {
+                        map[sym] = MarketData.fetchDailyHistory(sym)
+                    } catch (e: Exception) {
+                        // عملة ناقصة تُذكر في النتيجة عبر symbolsUsed.
+                    }
+                    Thread.sleep(300L) // مهذب ضد حد وزن Binance
+                }
+                map
+            }
+            if (fetched.isEmpty()) {
+                log("الاختبار الطويل", "تعذر جلب الشموع اليومية من المصدرين؛ لا نتيجة مخترعة.")
+                save()
+                return
+            }
+            val result = withContext(Dispatchers.Default) {
+                LongBacktest.run(fetched, risk)
+            }
+            longBacktestResult = result
+            recordExperiment(
+                "اختبار طويل Walk-forward",
+                "${result.daysUsed} يوم، ${result.windows} نافذة، ${result.trades} صفقة اختبار، " +
+                    "عائد متوقع ${fmtMoney(result.expectancy)} " +
+                    "[${fmtMoney(result.expLow)}، ${fmtMoney(result.expHigh)}]."
+            )
+            log(
+                "الاختبار الطويل",
+                "اتجاه يومي بحثي Walk-forward: ${result.trades} صفقة، صافي ${fmtMoney(result.netPnl)}، " +
+                    "Sharpe ${fmtNum(result.sharpe, 2)}، أقصى تراجع ${fmtNum(result.maxDrawdownPct, 1)}%، " +
+                    "مرجع BTC ${fmtNum(result.benchBtcPct, 1)}% وسلة ${fmtNum(result.benchBasketPct, 1)}%. " +
+                    "تاريخي لا يثبت ربحية."
+            )
+            save()
+        } finally {
+            longBacktestRunning = false
+        }
+    }
+
+    fun confidenceText(): String {
+        val builder = StringBuilder()
+        builder.append("بطاقة الثقة الإحصائية — مختبر ورقي، لا حافة مدّعاة\n")
+        for (card in confidenceCards()) {
+            builder.append(card.engine).append(": ").append(card.trades).append(" صفقة، فوز ")
+                .append(fmtNum(card.winRatePct, 1)).append("% [")
+                .append(fmtNum(card.winLowPct, 1)).append("، ")
+                .append(fmtNum(card.winHighPct, 1)).append("] Wilson، عائد متوقع ")
+                .append(fmtMoney(card.expectancy)).append(" [")
+                .append(fmtMoney(card.expLow)).append("، ")
+                .append(fmtMoney(card.expHigh)).append("] Bootstrap. ")
+                .append(card.verdict).append("\n")
+        }
+        builder.append("Kelly معطّل (صفر) ما دامت فترة ثقة الحافة تشمل الصفر.\n")
+        return builder.toString()
+    }
+
+    fun experimentsText(): String {
+        val builder = StringBuilder()
+        builder.append("سجل التجارب — كل تغيير إعدادات أو اختبار بتاريخه\n")
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        for (entry in experiments) {
+            builder.append(fmt.format(Date(entry.time))).append(" [")
+                .append(entry.kind).append("] ").append(entry.detail).append("\n")
+        }
+        if (experiments.isEmpty()) builder.append("لا تجارب مسجلة بعد.\n")
+        return builder.toString()
+    }
+
+    fun exportText(): String {
+        return confidenceText() + "\n" + experimentsText() + "\n" + auditText()
+    }
+
+    fun exportCsv(): String {
+        val builder = StringBuilder()
+        builder.append("engine,symbol,direction,entry_price,exit_price,notional,net_pnl,entry_time,exit_time,exit_reason\n")
+        for (trade in closed) {
+            builder.append(trade.engine).append(",").append(trade.symbol).append(",")
+                .append(trade.direction).append(",").append(trade.entryPrice).append(",")
+                .append(trade.exitPrice).append(",").append(trade.notional).append(",")
+                .append(trade.netPnl).append(",").append(trade.entryTime).append(",")
+                .append(trade.exitTime).append(",")
+                .append(trade.exitReason.replace(",", " ")).append("\n")
+        }
+        return builder.toString()
+    }
+
+    fun exportJson(): String {
+        val root = JSONObject()
+        root.put("app", "Trading Brain v2.0 paper lab")
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put("equity", equity())
+        root.put("betaExposurePct", betaExposurePct())
+        root.put("drawdownFromPeakPct", drawdownFromPeakPct())
+        val cards = JSONArray()
+        for (card in confidenceCards()) {
+            val obj = JSONObject()
+            obj.put("engine", card.engine)
+            obj.put("trades", card.trades)
+            obj.put("winRatePct", card.winRatePct)
+            obj.put("winCi95", JSONArray().put(card.winLowPct).put(card.winHighPct))
+            obj.put("expectancy", card.expectancy)
+            obj.put("expectancyCi95", JSONArray().put(card.expLow).put(card.expHigh))
+            obj.put("verdict", card.verdict)
+            cards.put(obj)
+        }
+        root.put("confidence", cards)
+        val exps = JSONArray()
+        for (entry in experiments) {
+            val obj = JSONObject()
+            obj.put("time", entry.time)
+            obj.put("kind", entry.kind)
+            obj.put("detail", entry.detail)
+            exps.put(obj)
+        }
+        root.put("experiments", exps)
+        val auditArr = JSONArray()
+        for (entry in audit) {
+            val obj = JSONObject()
+            obj.put("time", entry.time)
+            obj.put("agent", entry.agent)
+            obj.put("text", entry.text)
+            auditArr.put(obj)
+        }
+        root.put("audit", auditArr)
+        return root.toString(2)
+    }
+
     fun auditText(): String {
         val builder = StringBuilder()
-        builder.append("سجل تدقيق عقل التداول — تداول ورقي تعليمي، لا أرباح مضمونة\n")
+        builder.append("سجل تدقيق عقل التداول — مختبر تداول ورقي شفاف إحصائيًا، لا أرباح مضمونة\n")
         builder.append("الرصيد الورقي الحالي: ").append(fmtMoney(equity())).append("\n\n")
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         for (entry in audit) {
@@ -637,6 +918,16 @@ class BrainState(context: Context) {
             root.put("rejectOther", rejectOther)
             root.put("nearestSignal", nearestSignal)
             root.put("lastTrendCandleTime", lastTrendCandleTime)
+            root.put("peakEquity", peakEquity)
+            val expArr = JSONArray()
+            for (entry in experiments) {
+                val obj = JSONObject()
+                obj.put("time", entry.time)
+                obj.put("kind", entry.kind)
+                obj.put("detail", entry.detail)
+                expArr.put(obj)
+            }
+            root.put("experiments", expArr)
             val posArr = JSONArray()
             for (pos in positions) {
                 val obj = JSONObject()
@@ -716,6 +1007,20 @@ class BrainState(context: Context) {
             rejectOther = root.optInt("rejectOther", 0)
             nearestSignal = root.optString("nearestSignal", "لا إشارة قريبة بعد.")
             lastTrendCandleTime = root.optLong("lastTrendCandleTime", 0L)
+            peakEquity = root.optDouble("peakEquity", 1000.0)
+            val expArr = root.optJSONArray("experiments") ?: JSONArray()
+            val loadedExperiments = ArrayList<ExperimentEntry>()
+            for (i in 0 until expArr.length()) {
+                val obj = expArr.getJSONObject(i)
+                loadedExperiments.add(
+                    ExperimentEntry(
+                        time = obj.optLong("time", 0L),
+                        kind = obj.optString("kind", ""),
+                        detail = obj.optString("detail", "")
+                    )
+                )
+            }
+            experiments = loadedExperiments
             val posArr = root.optJSONArray("positions") ?: JSONArray()
             val loadedPositions = ArrayList<Position>()
             for (i in 0 until posArr.length()) {

@@ -43,7 +43,7 @@ class BrainService : Service() {
         state.serviceRunning = true
         startForegroundWithNotification()
         acquireWakeLock()
-        state.log("الخدمة الأمامية", "بدأ التشغيل في الخلفية: تحديث الأسعار والتداول الورقي كل ~60 ثانية.")
+        state.log("الخدمة الأمامية", "بدأ تشغيل المختبر الورقي في الخلفية: قياس وإدارة مراكز كل ~60 ثانية، بلا صفقات بأثر رجعي بعد أي انقطاع.")
         state.save()
         startLoop()
     }
@@ -58,6 +58,18 @@ class BrainService : Service() {
         }
         if (loopJob?.isActive != true) startLoop()
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // إزالة التطبيق من الشاشات الأخيرة لا يجب أن تقتل المختبر إن كان مفعّلًا.
+        if (::state.isInitialized && state.backgroundEnabled) {
+            try {
+                startBrainService(this)
+            } catch (e: Exception) {
+                // النظام منع إعادة البدء؛ فتح التطبيق مرة واحدة يكفي.
+            }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -81,6 +93,7 @@ class BrainService : Service() {
         if (loopJob?.isActive == true) return
         loopJob = scope.launch {
             while (isActive) {
+                acquireWakeLock()
                 try {
                     state.refresh()
                 } catch (e: Exception) {
@@ -100,7 +113,8 @@ class BrainService : Service() {
                 "TradingBrain:BackgroundEngine"
             )
             lock.setReferenceCounted(false)
-            lock.acquire()
+            // قفل مؤقت يُجدَّد كل دورة بدل قفل دائم يستنزف البطارية إن علقت الحلقة.
+            lock.acquire(10 * 60_000L)
             wakeLock = lock
         } catch (e: Exception) {
             // بلا قفل استيقاظ قد يتأخر التحديث عند إطفاء الشاشة على بعض الهواتف.
@@ -146,7 +160,7 @@ class BrainService : Service() {
             "مراكز مفتوحة ${state.positions.size} — آخر تحديث ${fmtTime(state.lastUpdate)}"
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("عقل التداول يعمل في الخلفية (ورقي)")
+            .setContentTitle("مختبر عقل التداول يعمل في الخلفية (ورقي)")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
@@ -235,7 +249,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED &&
-            action != "android.intent.action.QUICKBOOT_POWERON"
+            action != "android.intent.action.QUICKBOOT_POWERON" &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             return
         }
