@@ -80,6 +80,17 @@ class BrainState(context: Context) {
     private var settingsSnapshot: String = ""
     private var gapBlockEntries: Boolean = false
 
+    // تجميع أسطر السجل المتكررة (v2.1، عرض فقط): فحوص ظل Lead-Lag
+    // ورفض القواطع المتكرر لنفس السبب يُلخّص كل ساعة على الأكثر بدل
+    // سطر كل دقيقة يغرق سجل التدقيق. لا أثر له على أي قرار تداول.
+    private var shadowChecksSinceLog: Int = 0
+    private var lastShadowSummaryMs: Long = 0L
+    private var breakerKey: String = ""
+    private var breakerAgent: String = ""
+    private var breakerFirstLogMs: Long = 0L
+    private var breakerRepeatCount: Int = 0
+    private var breakerMaxPct: Double = 0.0
+
     init {
         load()
         backgroundEnabled = prefs.getBoolean("background_enabled", false)
@@ -112,6 +123,20 @@ class BrainState(context: Context) {
                     "أُضيفت بطاقة ثقة وسجل تجارب وقواطع مخاطر واختبار سنوات Walk-forward."
             )
             recordExperiment("ترحيل v2.0", "Lead-Lag إلى الظل؛ بطاقة ثقة وسجل تجارب وقواطع واختبار طويل.")
+            save()
+        }
+        // ترحيل v2.1 مرة واحدة: تجميع أسطر السجل المتكررة فقط.
+        // لا تغيير في منطق التداول أو العتبات أو الأحجام أو القواطع،
+        // والرصيد والمراكز والسجل القديم وسجل التجارب لا تُمس.
+        if (!prefs.getBoolean("v21_migrated", false)) {
+            prefs.edit().putBoolean("v21_migrated", true).apply()
+            recordExperiment("ترحيل v2.1", "تجميع أسطر السجل المتكررة — لا تغيير تداول.")
+            log(
+                "مختبر v2.1",
+                "إصلاح سجل فقط: فحوص Lead-Lag الظل ورفض القواطع المتكرر " +
+                    "تُلخّص كل ساعة على الأكثر بدل سطر كل دقيقة، مع ملخص يومي. " +
+                    "لا تغيير في التداول أو العتبات أو القواطع."
+            )
             save()
         }
         settingsSnapshot = settingsText()
@@ -231,6 +256,81 @@ class BrainState(context: Context) {
         audit = (audit + AuditEntry(System.currentTimeMillis(), agent, text)).takeLast(500)
     }
 
+    // ملخص فحوص ظل Lead-Lag: سطر واحد كل ساعة على الأكثر (v2.1).
+    private fun noteShadowCheck() {
+        val now = System.currentTimeMillis()
+        shadowChecksSinceLog += 1
+        if (lastShadowSummaryMs == 0L) {
+            lastShadowSummaryMs = now
+            shadowChecksSinceLog = 0
+            log(
+                "وكيل الرفض",
+                "Lead-Lag ظل تعليمي: يُراقب ويُشرح ولا يفتح صفقات، لأن تأخر " +
+                    "الدقائق لا يجتاز تكاليف 14bp كما أظهرت المعايرة والبحث. " +
+                    "منذ v2.1 تُلخّص فحوص الظل كل ساعة بدل سطر كل دقيقة."
+            )
+            return
+        }
+        if (now - lastShadowSummaryMs >= 60 * 60_000L) {
+            log(
+                "وكيل الرفض",
+                "Lead-Lag ظل: $shadowChecksSinceLog فحصًا منذ آخر ملخص، لا صفقات " +
+                    "(تعليمي). $nearestSignal"
+            )
+            shadowChecksSinceLog = 0
+            lastShadowSummaryMs = now
+            flushBreakerSummary()
+        }
+    }
+
+    // رفض قاطع متكرر لنفس السبب: الأول فورًا، والتكرارات ملخص ساعي
+    // مع العدد وأعلى تعرض شوهد. سبب مختلف يُسجل فورًا (v2.1).
+    private fun logBreaker(agent: String, text: String) {
+        val now = System.currentTimeMillis()
+        // رفض العنقود يُجمّع عبر العملات والصيغتين (منع/رفض مركز) كمفتاح واحد.
+        val key = if (text.contains("التعرض بوزن بيتا")) "cluster"
+        else agent + "|" + text.replace(Regex("[0-9]+(\\.[0-9]+)?"), "#")
+        val pct = Regex("([0-9]+(\.[0-9]+)?)%").find(text)
+            ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+        if (key != breakerKey) {
+            flushBreakerSummary()
+            breakerKey = key
+            breakerAgent = agent
+            breakerFirstLogMs = now
+            breakerRepeatCount = 0
+            breakerMaxPct = pct
+            log(agent, text)
+            return
+        }
+        breakerRepeatCount += 1
+        if (pct > breakerMaxPct) breakerMaxPct = pct
+        if (now - breakerFirstLogMs >= 60 * 60_000L) {
+            flushBreakerSummary()
+            breakerFirstLogMs = now
+        }
+    }
+
+    private fun flushBreakerSummary() {
+        if (breakerRepeatCount <= 0) return
+        val exposure = if (breakerMaxPct > 0.0)
+            "، أعلى تعرض بوزن بيتا شوهد ${fmtNum(breakerMaxPct, 0)}% (حد 50%)" else ""
+        log(
+            breakerAgent.ifEmpty { "قواطع المخاطر" },
+            "ملخص رفض متكرر: تكرر الرفض نفسه $breakerRepeatCount مرة إضافية " +
+                "منذ آخر سطر$exposure. لا مراكز جديدة فُتحت خلالها من هذا السبب."
+        )
+        breakerRepeatCount = 0
+        breakerMaxPct = 0.0
+    }
+
+    // ملخص يوم واحد من الصفقات المغلقة فيه (v2.1، عرض فقط).
+    private fun daySummaryText(day: String): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val todays = closed.filter { fmt.format(Date(it.exitTime)) == day }
+        val net = todays.sumOf { it.netPnl }
+        return "صفقات مغلقة ${todays.size}، صافيها ${fmtMoney(net)}"
+    }
+
     suspend fun refresh() {
         if (!refreshGuard.compareAndSet(false, true)) return
         loading = true
@@ -323,6 +423,13 @@ class BrainState(context: Context) {
     private fun rollDayIfNeeded() {
         val today = todayKey()
         if (today != dayKey) {
+            flushBreakerSummary()
+            log(
+                "ملخص يومي",
+                "ملخص $dayKey: رصيد بداية اليوم ${fmtMoney(dayStartEquity)}، " +
+                    "الرصيد الآن ${fmtMoney(equity())}، ${daySummaryText(dayKey)}" +
+                    if (dailyHalted) "، وفعّل حد الخسارة اليومي 2%." else "."
+            )
             dayKey = today
             dayStartEquity = equity()
             dailyHalted = false
@@ -333,10 +440,17 @@ class BrainState(context: Context) {
     private fun checkDailyHalt() {
         if (!dailyHalted && dayStartEquity > 0.0 && equity() <= dayStartEquity * 0.98) {
             dailyHalted = true
+            flushBreakerSummary()
             log(
                 "مراقب الرصيد",
                 "توقف التداول الورقي لهذا اليوم: بلغ التراجع حد الخسارة اليومي 2% " +
                     "(${fmtMoney(equity())} مقابل بداية ${fmtMoney(dayStartEquity)})."
+            )
+            log(
+                "ملخص يومي",
+                "ملخص $dayKey حتى الإيقاف: بداية ${fmtMoney(dayStartEquity)}، " +
+                    "الآن ${fmtMoney(equity())}، ${daySummaryText(dayKey)}، " +
+                    "وفعّل حد الخسارة اليومي 2%."
             )
             notifyEvent(
                 "توقف التداول الورقي اليوم",
@@ -419,7 +533,12 @@ class BrainState(context: Context) {
                 bestSig != null && bestSig.edgeBp < edgeThresholdBp -> rejectEdge += 1
                 else -> rejectOther += 1
             }
-            log("وكيل الرفض", reasonText)
+            // v2.1: سطر الظل المتكرر يُجمّع ساعيًا؛ أي سبب آخر يُسجل كما هو.
+            if (reasonText.startsWith("Lead-Lag ظل")) {
+                noteShadowCheck()
+            } else {
+                log("وكيل الرفض", reasonText)
+            }
         }
     }
 
@@ -457,7 +576,7 @@ class BrainState(context: Context) {
         if (!trendEnabled || killSwitch || dailyHalted || !autoTrade) return
         val block = entryBlockReason()
         if (block != null) {
-            log("قواطع المخاطر", "مُنع مركز اتجاه جديد: $block")
+            logBreaker("قواطع المخاطر", "مُنع مركز اتجاه جديد: $block")
             return
         }
         if (positions.size >= 3) return
@@ -476,7 +595,7 @@ class BrainState(context: Context) {
         val projected = betaExposurePct() +
             kotlin.math.abs(notional * candBeta) / max(1.0, eq) * 100.0
         if (projected > 50.0) {
-            log(
+            logBreaker(
                 "قاطع العنقود",
                 "رُفض مركز ${sig.symbol}: التعرض بوزن بيتا سيصبح ${fmtNum(projected, 0)}% (حد 50%)."
             )
@@ -661,6 +780,13 @@ class BrainState(context: Context) {
         dayStartEquity = 1000.0
         peakEquity = 1000.0
         dataBreaker = ""
+        shadowChecksSinceLog = 0
+        lastShadowSummaryMs = 0L
+        breakerKey = ""
+        breakerAgent = ""
+        breakerFirstLogMs = 0L
+        breakerRepeatCount = 0
+        breakerMaxPct = 0.0
         lastEvaluatedCandleTime = 0L
         audit = emptyList()
         recordExperiment("إعادة تعيين", "حساب ورقي جديد 1000$؛ سجل التجارب محفوظ عمدًا.")
@@ -841,7 +967,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.0 paper lab")
+        root.put("app", "Trading Brain v2.1 paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
@@ -919,6 +1045,13 @@ class BrainState(context: Context) {
             root.put("nearestSignal", nearestSignal)
             root.put("lastTrendCandleTime", lastTrendCandleTime)
             root.put("peakEquity", peakEquity)
+            root.put("shadowChecksSinceLog", shadowChecksSinceLog)
+            root.put("lastShadowSummaryMs", lastShadowSummaryMs)
+            root.put("breakerKey", breakerKey)
+            root.put("breakerAgent", breakerAgent)
+            root.put("breakerFirstLogMs", breakerFirstLogMs)
+            root.put("breakerRepeatCount", breakerRepeatCount)
+            root.put("breakerMaxPct", breakerMaxPct)
             val expArr = JSONArray()
             for (entry in experiments) {
                 val obj = JSONObject()
@@ -1008,6 +1141,13 @@ class BrainState(context: Context) {
             nearestSignal = root.optString("nearestSignal", "لا إشارة قريبة بعد.")
             lastTrendCandleTime = root.optLong("lastTrendCandleTime", 0L)
             peakEquity = root.optDouble("peakEquity", 1000.0)
+            shadowChecksSinceLog = root.optInt("shadowChecksSinceLog", 0)
+            lastShadowSummaryMs = root.optLong("lastShadowSummaryMs", 0L)
+            breakerKey = root.optString("breakerKey", "")
+            breakerAgent = root.optString("breakerAgent", "")
+            breakerFirstLogMs = root.optLong("breakerFirstLogMs", 0L)
+            breakerRepeatCount = root.optInt("breakerRepeatCount", 0)
+            breakerMaxPct = root.optDouble("breakerMaxPct", 0.0)
             val expArr = root.optJSONArray("experiments") ?: JSONArray()
             val loadedExperiments = ArrayList<ExperimentEntry>()
             for (i in 0 until expArr.length()) {
