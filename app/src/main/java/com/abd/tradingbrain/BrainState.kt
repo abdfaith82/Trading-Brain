@@ -290,7 +290,7 @@ class BrainState(context: Context) {
         // رفض العنقود يُجمّع عبر العملات والصيغتين (منع/رفض مركز) كمفتاح واحد.
         val key = if (text.contains("التعرض بوزن بيتا")) "cluster"
         else agent + "|" + text.replace(Regex("[0-9]+(\\.[0-9]+)?"), "#")
-        val pct = Regex("([0-9]+(\.[0-9]+)?)%").find(text)
+        val pct = Regex("([0-9]+(\\.[0-9]+)?)%").find(text)
             ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
         if (key != breakerKey) {
             flushBreakerSummary()
