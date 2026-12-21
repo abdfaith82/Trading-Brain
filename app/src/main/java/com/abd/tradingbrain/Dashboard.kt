@@ -1,0 +1,1200 @@
+package com.abd.tradingbrain
+
+// لوحة قيادة واحدة «Mission Control» (v2.2، واجهة فقط).
+// مستوحاة من لغة تخطيط فيديوهات لوحات البوتات: شاشة واحدة كثيفة حية،
+// لكن كل رقم هنا من حالة التطبيق الفعلية، وشارة «ورقي — محاكاة» دائمة،
+// ولا قصة أداء ولا وعد ربح. اللوحة أكبر من الشاشة وتُقرص بإصبعين
+// للتكبير حتى ~4x وتُسحب للتنقل، ونقرة مزدوجة تكبير/إعادة.
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private val McBg = Color(0xFF050B16)
+private val McCard = Color(0xFF0B1729)
+private val McCardAlt = Color(0xFF0E1E36)
+private val McBorder = Color(0xFF1D4E6B)
+private val McCyan = Color(0xFF38BDF8)
+private val McTeal = Color(0xFF2DD4BF)
+private val McGreen = Color(0xFF22C55E)
+private val McRed = Color(0xFFF87171)
+private val McAmber = Color(0xFFFBBF24)
+private val McText = Color(0xFFE6F1FB)
+private val McMuted = Color(0xFF8FA8C4)
+
+private const val BOARD_W = 780f
+private const val BOARD_H = 1320f
+
+private data class AgentNode(
+    val name: String,
+    val short: String,
+    val detail: String,
+    val active: Boolean,
+    val color: Color
+)
+
+@Composable
+fun MissionControl(
+    state: BrainState,
+    onOpenSections: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
+    BackHandler(enabled = detail != null) { detail = null }
+
+    val reduceMotion = state.reduceMotion
+    val transition = rememberInfiniteTransition(label = "mc")
+    val spin by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 24000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spin"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse"
+    )
+    val angle = if (reduceMotion) 0f else spin
+    val pulseValue = if (reduceMotion) 0.5f else pulse
+
+    var flash by remember { mutableStateOf(0f) }
+    LaunchedEffect(state.lastUpdate) {
+        if (state.lastUpdate > 0L && !reduceMotion) {
+            flash = 1f
+            delay(450L)
+            flash = 0f
+        }
+    }
+    val flashAlpha by animateFloatAsState(
+        targetValue = flash,
+        animationSpec = tween(durationMillis = 400),
+        label = "flash"
+    )
+
+    var sessionSec by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            sessionSec += 1L
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(McBg)
+    ) {
+        val density = LocalDensity.current
+        val viewW = with(density) { maxWidth.toPx() }
+        val viewH = with(density) { maxHeight.toPx() }
+        val boardWPx = with(density) { BOARD_W.dp.toPx() }
+        val boardHPx = with(density) { BOARD_H.dp.toPx() }
+        val fitScale = min(viewW / boardWPx, viewH / boardHPx)
+
+        var zoom by remember { mutableStateOf(1f) }
+        var offsetX by remember { mutableStateOf(0f) }
+        var offsetY by remember { mutableStateOf(0f) }
+
+        fun clampOffsets(z: Float, ox: Float, oy: Float): Pair<Float, Float> {
+            val scale = fitScale * z
+            val scaledW = boardWPx * scale
+            val scaledH = boardHPx * scale
+            val minX = min(0f, viewW - scaledW)
+            val maxX = max(0f, viewW - scaledW)
+            val minY = min(0f, viewH - scaledH)
+            val maxY = max(0f, viewH - scaledH)
+            val cx = if (scaledW <= viewW) (viewW - scaledW) / 2f else ox.coerceIn(minX, maxX)
+            val cy = if (scaledH <= viewH) (viewH - scaledH) / 2f else oy.coerceIn(minY, maxY)
+            return Pair(cx, cy)
+        }
+
+        LaunchedEffect(fitScale) {
+            val c = clampOffsets(zoom, offsetX, offsetY)
+            offsetX = c.first
+            offsetY = c.second
+        }
+
+        val scale = fitScale * zoom
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(fitScale) {
+                    detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                        val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                        val ratio = newZoom / zoom
+                        val nx = centroid.x - (centroid.x - offsetX) * ratio + pan.x
+                        val ny = centroid.y - (centroid.y - offsetY) * ratio + pan.y
+                        zoom = newZoom
+                        val c = clampOffsets(newZoom, nx, ny)
+                        offsetX = c.first
+                        offsetY = c.second
+                    }
+                }
+                .pointerInput(fitScale) {
+                    detectTapGestures(
+                        onDoubleTap = { tap ->
+                            if (zoom > 1.05f) {
+                                zoom = 1f
+                                val c = clampOffsets(1f, 0f, 0f)
+                                offsetX = c.first
+                                offsetY = c.second
+                            } else {
+                                val newZoom = 2.5f
+                                val ratio = newZoom / zoom
+                                val nx = tap.x - (tap.x - offsetX) * ratio
+                                val ny = tap.y - (tap.y - offsetY) * ratio
+                                zoom = newZoom
+                                val c = clampOffsets(newZoom, nx, ny)
+                                offsetX = c.first
+                                offsetY = c.second
+                            }
+                        }
+                    )
+                }
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(BOARD_W.dp)
+                    .height(BOARD_H.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    }
+                    .background(McBg)
+                    .border(
+                        width = 2.dp,
+                        color = McCyan.copy(alpha = 0.25f + 0.65f * flashAlpha),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .padding(14.dp)
+            ) {
+                BoardContent(
+                    state = state,
+                    angle = angle,
+                    pulseValue = pulseValue,
+                    sessionSec = sessionSec,
+                    onDetail = { title, body -> detail = Pair(title, body) }
+                )
+            }
+        }
+
+        // أزرار تحكم ظاهرة خارج اللوحة المتحولة: تكبير/تصغير/إعادة/أقسام/حركة
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "تكبير ${fmtNum(zoom.toDouble() * 100.0, 0)}%",
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = McCyan,
+                modifier = Modifier
+                    .background(McCard.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ZoomButton(text = "+") {
+                    val nz = (zoom * 1.4f).coerceIn(1f, 4f)
+                    val ratio = nz / zoom
+                    val cx = viewW / 2f
+                    val cy = viewH / 2f
+                    val nx = cx - (cx - offsetX) * ratio
+                    val ny = cy - (cy - offsetY) * ratio
+                    zoom = nz
+                    val c = clampOffsets(nz, nx, ny)
+                    offsetX = c.first
+                    offsetY = c.second
+                }
+                ZoomButton(text = "−") {
+                    val nz = (zoom / 1.4f).coerceIn(1f, 4f)
+                    val ratio = nz / zoom
+                    val cx = viewW / 2f
+                    val cy = viewH / 2f
+                    val nx = cx - (cx - offsetX) * ratio
+                    val ny = cy - (cy - offsetY) * ratio
+                    zoom = nz
+                    val c = clampOffsets(nz, nx, ny)
+                    offsetX = c.first
+                    offsetY = c.second
+                }
+                ZoomButton(text = "إعادة") {
+                    zoom = 1f
+                    val c = clampOffsets(1f, 0f, 0f)
+                    offsetX = c.first
+                    offsetY = c.second
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ZoomButton(text = if (reduceMotion) "حركة: مخففة" else "حركة: كاملة") {
+                    state.updateReduceMotion(!reduceMotion)
+                }
+                ZoomButton(text = "تحديث") { onRefresh() }
+                Button(
+                    onClick = onOpenSections,
+                    colors = ButtonDefaults.buttonColors(containerColor = McTeal)
+                ) {
+                    Text(text = "الأقسام والإعدادات", color = Color(0xFF04211C), fontWeight = FontWeight.Bold)
+                }
+            }
+            Text(
+                text = "اقرص بإصبعين للتكبير، اسحب للتنقل، نقرة مزدوجة تكبير/إعادة، المس عقدة للتفصيل",
+                fontSize = 11.sp,
+                color = McMuted,
+                modifier = Modifier
+                    .background(McCard.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+
+        val currentDetail = detail
+        if (currentDetail != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .background(McCardAlt, RoundedCornerShape(16.dp))
+                    .border(1.dp, McCyan, RoundedCornerShape(16.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = currentDetail.first,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = McCyan
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(text = currentDetail.second, fontSize = 15.sp, color = McText)
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(onClick = { detail = null }) {
+                    Text(text = "إغلاق")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomButton(text: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = McCard.copy(alpha = 0.92f),
+            contentColor = McText
+        )
+    ) {
+        Text(text = text, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun McCardBox(
+    title: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    var mod = modifier
+        .background(McCard, RoundedCornerShape(14.dp))
+        .border(1.dp, McBorder, RoundedCornerShape(14.dp))
+        .padding(12.dp)
+    if (onClick != null) {
+        mod = mod.clickable { onClick() }
+    }
+    Column(modifier = mod) {
+        Text(
+            text = title,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+            color = McCyan
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        content()
+    }
+}
+
+@Composable
+private fun BoardContent(
+    state: BrainState,
+    angle: Float,
+    pulseValue: Float,
+    sessionSec: Long,
+    onDetail: (String, String) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        TopBar(state = state)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            HeroBalance(state = state, sessionSec = sessionSec, modifier = Modifier.weight(1.25f))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SpectrumCard(state = state)
+                MomentumCard(state = state)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AgentWheel(
+                state = state,
+                angle = angle,
+                pulseValue = pulseValue,
+                onDetail = onDetail,
+                modifier = Modifier.weight(1.15f)
+            )
+            ChecksCard(state = state, modifier = Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RadarCard(state = state, angle = angle, pulseValue = pulseValue, modifier = Modifier.weight(1f))
+            PositionsCard(state = state, onDetail = onDetail, modifier = Modifier.weight(1.25f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ConfidenceMini(state = state, modifier = Modifier.weight(1f))
+            LogStrip(state = state, modifier = Modifier.weight(1.25f))
+        }
+    }
+}
+
+@Composable
+private fun TopBar(state: BrainState) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(McCard, RoundedCornerShape(14.dp))
+            .border(1.dp, McBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1.4f)) {
+            Text(
+                text = "عقل التداول — Mission Control",
+                fontSize = 27.sp,
+                fontWeight = FontWeight.Bold,
+                color = McText
+            )
+            Text(
+                text = state.status,
+                fontSize = 17.sp,
+                color = McMuted,
+                maxLines = 2
+            )
+        }
+        Text(
+            text = "ورقي — محاكاة",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF1A1206),
+            modifier = Modifier
+                .background(McAmber, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = if (state.serviceRunning) "الخلفية: تعمل" else "الخلفية: متوقفة",
+                fontSize = 18.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (state.serviceRunning) McGreen else McAmber
+            )
+            Text(
+                text = "فحوص ${state.checksCount} • v2.2 • ${fmtTime(state.lastUpdate)}",
+                fontSize = 17.sp,
+                fontFamily = FontFamily.Monospace,
+                color = McMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroBalance(state: BrainState, sessionSec: Long, modifier: Modifier = Modifier) {
+    val equity = state.equity()
+    val animated by animateFloatAsState(
+        targetValue = equity.toFloat(),
+        animationSpec = tween(durationMillis = 700),
+        label = "equity"
+    )
+    val net = equity - 1000.0
+    val wins = state.closed.count { it.netPnl > 0.0 }
+    val losses = state.closed.count { it.netPnl <= 0.0 }
+    val mm = sessionSec / 60L
+    val ss = sessionSec % 60L
+    McCardBox(title = "الرصيد الورقي", modifier = modifier) {
+        Text(
+            text = fmtMoney(animated.toDouble()),
+            fontSize = 52.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = if (net >= 0.0) McGreen else McRed
+        )
+        Text(
+            text = "من 1000$ • صافي ${if (net >= 0.0) "+" else ""}${fmtMoney(net)} • " +
+                "غير محقق ${fmtMoney(state.unrealized())}",
+            fontSize = 19.sp,
+            fontFamily = FontFamily.Monospace,
+            color = McText
+        )
+        Text(
+            text = "مغلقة: ${state.closed.size} (فوز $wins / خسارة $losses) • " +
+                "مفتوحة: ${state.positions.size}/3 • جلسة ${mm}:${fmtNum(ss.toDouble(), 0).padStart(2, '0')}",
+            fontSize = 18.sp,
+            color = McMuted
+        )
+        if (state.killSwitch) {
+            Text(text = "⛔ إيقاف فوري مفعّل", fontSize = 19.sp, color = McRed, fontWeight = FontWeight.Bold)
+        }
+        if (state.dailyHalted) {
+            Text(text = "⛔ حد الخسارة اليومي 2% أوقف التداول اليوم", fontSize = 19.sp, color = McAmber, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        EquitySpark(points = state.equityHistory)
+    }
+}
+
+@Composable
+private fun EquitySpark(points: List<Double>) {
+    if (points.size < 2) {
+        Text(text = "منحنى الرصيد يتجمع مع التحديثات…", fontSize = 17.sp, color = McMuted)
+        return
+    }
+    val minValue = points.minOrNull() ?: 1000.0
+    val maxValue = points.maxOrNull() ?: 1000.0
+    val range = max(1.0, maxValue - minValue)
+    val rising = points.last() >= points.first()
+    val lineColor = if (rising) McGreen else McRed
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(110.dp)
+            .background(Color(0xFF071222), RoundedCornerShape(10.dp))
+            .padding(8.dp)
+    ) {
+        val stepX = size.width / (points.size - 1)
+        var previous: Offset? = null
+        for (index in points.indices) {
+            val x = stepX * index
+            val fraction = ((points[index] - minValue) / range).toFloat()
+            val y = size.height - fraction * size.height
+            val current = Offset(x, y)
+            val prev = previous
+            if (prev != null) {
+                drawLine(color = lineColor, start = prev, end = current, strokeWidth = 4f, cap = StrokeCap.Round)
+                drawLine(
+                    color = lineColor.copy(alpha = 0.18f),
+                    start = Offset(prev.x, size.height),
+                    end = Offset(current.x, size.height),
+                    strokeWidth = 4f
+                )
+            }
+            previous = current
+        }
+        val last = previous
+        if (last != null) {
+            drawCircle(color = lineColor, radius = 7f, center = last)
+            drawCircle(color = Color.White, radius = 3f, center = last)
+        }
+    }
+    Text(
+        text = "أدنى ${fmtMoney(minValue)} • أعلى ${fmtMoney(maxValue)}",
+        fontSize = 16.sp,
+        fontFamily = FontFamily.Monospace,
+        color = McMuted
+    )
+}
+
+private fun hourChangePct(state: BrainState, symbol: String): Double? {
+    val list = state.candles[symbol] ?: return null
+    if (list.size < 2) return null
+    val price = list.last().close
+    val ago = list[max(0, list.size - 61)].close
+    if (ago <= 0.0) return null
+    return (price / ago - 1.0) * 100.0
+}
+
+@Composable
+private fun SpectrumCard(state: BrainState) {
+    McCardBox(title = "Spectrum — تغير ساعة") {
+        val values = SYMBOLS.map { sym -> sym to (hourChangePct(state, sym) ?: 0.0) }
+        val maxAbs = max(0.2, values.maxOf { abs(it.second) })
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(96.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            for ((sym, value) in values) {
+                val fraction = (abs(value) / maxAbs).toFloat().coerceIn(0.06f, 1f)
+                val animatedFraction by animateFloatAsState(
+                    targetValue = fraction,
+                    animationSpec = tween(durationMillis = 700),
+                    label = "spec-$sym"
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Text(
+                        text = "${if (value >= 0.0) "+" else ""}${fmtNum(value, 1)}",
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (value >= 0.0) McGreen else McRed
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((64f * animatedFraction).dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (value >= 0.0) McGreen else McRed)
+                    )
+                    Text(text = sym, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = McText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MomentumCard(state: BrainState) {
+    McCardBox(title = "Momentum — زخم ساعتين") {
+        if (state.trendSignals.isEmpty()) {
+            Text(text = "بانتظار شموع 15 دقيقة…", fontSize = 17.sp, color = McMuted)
+            return@McCardBox
+        }
+        val maxAbs = max(0.3, state.trendSignals.maxOf { abs(it.rocPct) })
+        for (sig in state.trendSignals) {
+            val fraction = (abs(sig.rocPct) / maxAbs).toFloat().coerceIn(0f, 1f)
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = tween(durationMillis = 700),
+                label = "mom-${sig.symbol}"
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = sig.symbol,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = McText,
+                    modifier = Modifier.width(52.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(14.dp)
+                        .background(Color(0xFF071222), RoundedCornerShape(4.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedFraction)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (sig.rocPct >= 0.0) McTeal else McRed)
+                    )
+                }
+                Text(
+                    text = "${if (sig.rocPct >= 0.0) "+" else ""}${fmtNum(sig.rocPct, 2)}%",
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (sig.rocPct >= 0.0) McGreen else McRed,
+                    modifier = Modifier.width(76.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentWheel(
+    state: BrainState,
+    angle: Float,
+    pulseValue: Float,
+    onDetail: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val block = state.entryBlockReason()
+    val bestEdge = state.signals.maxOfOrNull { it.edgeBp }
+    val trendActive = state.trendSignals.any { it.direction != 0 }
+    val nodes = listOf(
+        AgentNode(
+            "الماسح", "مسح",
+            "يرصد نبضة BTC والفرص المرشحة ولا يتداول أبدًا. فحوص حتى الآن: ${state.checksCount}. " +
+                "أقرب إشارة: ${state.nearestSignal}",
+            state.candles.isNotEmpty(), McCyan
+        ),
+        AgentNode(
+            "وكيل الرفض", "رفض",
+            "يرفض الصفقات دون العتبات مع سبب مكتوب. رفض: نبضة ضعيفة ${state.rejectImpulse}، " +
+                "ارتباط ${state.rejectCorr}، حافة ${state.rejectEdge}، أخرى ${state.rejectOther}.",
+            true, McAmber
+        ),
+        AgentNode(
+            "المخاطرة والقواطع", "قواطع",
+            if (block == null) "لا قاطع مفعّل الآن. تعرض العنقود بوزن بيتا " +
+                "${fmtNum(state.betaExposurePct(), 0)}% (حد 50%)، تراجع من القمة " +
+                "${fmtNum(state.drawdownFromPeakPct(), 1)}%."
+            else "قاطع مفعّل: $block",
+            block == null, if (block == null) McGreen else McRed
+        ),
+        AgentNode(
+            "محدّد الحجم", "حجم",
+            "مخاطرة ${fmtNum(state.riskPct, 2)}% للصفقة (فعلية ${fmtNum(state.effectiveRiskPct(), 2)}% " +
+                "بعد سلم التراجع)، سقف مركز 25%، بلا رافعة. Kelly صفر ما دامت الحافة غير مثبتة.",
+            true, McTeal
+        ),
+        AgentNode(
+            "المنفّذ الورقي", "تنفيذ",
+            "محاكاة محلية فقط برسوم 0.05% وانزلاق 0.02% لكل جهة. مراكز مفتوحة: " +
+                "${state.positions.size}/3. لا أوامر لأي منصة أبدًا.",
+            state.positions.isNotEmpty(), McCyan
+        ),
+        AgentNode(
+            "المسجّل", "سجل",
+            "يكتب سبب كل دخول وخروج ورفض. آخر قرار: " +
+                (state.audit.lastOrNull()?.let { "[${it.agent}] ${it.text}" } ?: "لا قرارات بعد."),
+            state.audit.isNotEmpty(), McMuted
+        ),
+        AgentNode(
+            "مراقب الرصيد", "رصيد",
+            "حد خسارة يومي 2% وإيقاف فوري. الرصيد ${fmtMoney(state.equity())}، " +
+                "أقصى تراجع ${fmtNum(state.maxDrawdownPct(), 2)}%." +
+                if (state.dailyHalted) " الحد اليومي أوقف التداول اليوم." else "",
+            !state.dailyHalted && !state.killSwitch,
+            if (state.dailyHalted || state.killSwitch) McRed else McGreen
+        ),
+        AgentNode(
+            "اتجاه 15د تجريبي", "اتجاه",
+            "زخم ساعتين + EMA20/50 + وقف ATR، موسوم تجريبيًا وغير مثبت. " +
+                if (trendActive) "يوجد مرشح اتجاه الآن." else "لا مرشح اتجاه قوي الآن.",
+            trendActive, McAmber
+        ),
+        AgentNode(
+            "Lead-Lag ظل", "ظل",
+            "مراقب تعليمي فقط لا يفتح صفقات: تأخره بالدقائق لا يجتاز تكاليف 14bp. " +
+                "أفضل حافة ظل الآن: ${bestEdge?.let { fmtNum(it, 1) + "bp" } ?: "—"} " +
+                "(عتبة ${fmtNum(state.edgeThresholdBp, 1)}bp).",
+            false, McMuted
+        )
+    )
+    val net = state.equity() - 1000.0
+    McCardBox(title = "عجلة الوكلاء — المس عقدة", modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = min(size.width, size.height) / 2f - 52f
+                drawCircle(
+                    color = McCyan.copy(alpha = 0.10f + 0.12f * pulseValue),
+                    radius = 74f + 16f * pulseValue,
+                    center = center
+                )
+                drawCircle(color = McBorder, radius = radius, center = center, style = Stroke(width = 2f))
+                for (index in nodes.indices) {
+                    val theta = (angle + index * 360f / nodes.size) * PI.toFloat() / 180f
+                    val nodePos = Offset(
+                        center.x + radius * cos(theta),
+                        center.y + radius * sin(theta)
+                    )
+                    val node = nodes[index]
+                    drawLine(
+                        color = node.color.copy(alpha = if (node.active) 0.75f else 0.30f),
+                        start = center,
+                        end = nodePos,
+                        strokeWidth = if (node.active) 4f else 2f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            // المركز المتوهج: الصافي والحالة الفعليان
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(118.dp)
+                    .clip(CircleShape)
+                    .background(McCardAlt)
+                    .border(2.dp, if (net >= 0.0) McGreen else McRed, CircleShape)
+                    .clickable {
+                        onDetail(
+                            "مركز اللوحة",
+                            "الرصيد الورقي ${fmtMoney(state.equity())}، صافي من 1000$: " +
+                                "${if (net >= 0.0) "+" else ""}${fmtMoney(net)}. " +
+                                "لا حافة مثبتة لأي محرك حتى تقول بطاقة الثقة غير ذلك."
+                        )
+                    }
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "${if (net >= 0.0) "+" else ""}${fmtMoney(net)}",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (net >= 0.0) McGreen else McRed
+                )
+                Text(text = "صافي ورقي", fontSize = 14.sp, color = McMuted)
+            }
+            // العقد القابلة للمس فوق الرسم
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val density = LocalDensity.current
+                val wPx = with(density) { maxWidth.toPx() }
+                val hPx = with(density) { maxHeight.toPx() }
+                val radiusPx = min(wPx, hPx) / 2f - with(density) { 52.dp.toPx() }
+                for (index in nodes.indices) {
+                    val node = nodes[index]
+                    val theta = (angle + index * 360f / nodes.size) * PI.toFloat() / 180f
+                    val cx = wPx / 2f + radiusPx * cos(theta)
+                    val cy = hPx / 2f + radiusPx * sin(theta)
+                    val nodeSize = if (node.active) 64.dp else 56.dp
+                    val halfPx = with(density) { (nodeSize / 2).toPx() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((cx - halfPx).roundToInt(), (cy - halfPx).roundToInt()) }
+                            .size(nodeSize)
+                            .clip(CircleShape)
+                            .background(McCardAlt)
+                            .border(
+                                width = if (node.active) 3.dp else 1.dp,
+                                color = node.color.copy(alpha = 0.55f + 0.45f * pulseValue),
+                                shape = CircleShape
+                            )
+                            .clickable { onDetail(node.name, node.detail) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = node.short,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = node.color
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = state.pipelineSummary,
+            fontSize = 16.sp,
+            color = McMuted,
+            maxLines = 2
+        )
+    }
+}
+
+private data class CheckRow(val name: String, val value: String, val ok: Boolean)
+
+@Composable
+private fun ChecksCard(state: BrainState, modifier: Modifier = Modifier) {
+    val ageMin = if (state.lastUpdate > 0L) {
+        (System.currentTimeMillis() - state.lastUpdate) / 60000L
+    } else {
+        Long.MAX_VALUE
+    }
+    val bestCorr = state.signals.maxOfOrNull { it.corr }
+    val bestEdge = state.signals.maxOfOrNull { it.edgeBp }
+    val trendBest = state.trendSignals.maxOfOrNull { abs(it.rocPct) }
+    val rows = listOf(
+        CheckRow(
+            "بيانات حديثة",
+            if (state.dataBreaker.isNotEmpty()) "قاطع بيانات" else "عمر ${if (ageMin == Long.MAX_VALUE) "—" else "$ageMin د"}",
+            state.dataBreaker.isEmpty() && ageMin <= 5L
+        ),
+        CheckRow(
+            "ارتباط ρ (ظل)",
+            "${bestCorr?.let { fmtNum(it, 2) } ?: "—"} / ${fmtNum(state.corrThreshold, 2)}",
+            (bestCorr ?: 0.0) >= state.corrThreshold
+        ),
+        CheckRow(
+            "حافة بعد تكاليف (ظل)",
+            "${bestEdge?.let { fmtNum(it, 1) } ?: "—"} / ${fmtNum(state.edgeThresholdBp, 1)}bp",
+            (bestEdge ?: -999.0) >= state.edgeThresholdBp
+        ),
+        CheckRow(
+            "تعرض عنقود بيتا",
+            "${fmtNum(state.betaExposurePct(), 0)}% / 50%",
+            state.betaExposurePct() < 50.0
+        ),
+        CheckRow(
+            "تراجع من القمة",
+            "${fmtNum(state.drawdownFromPeakPct(), 1)}% / 10%",
+            state.drawdownFromPeakPct() < 10.0
+        ),
+        CheckRow(
+            "حد خسارة يومي 2%",
+            if (state.dailyHalted) "أوقف اليوم" else "ضمن الحد",
+            !state.dailyHalted
+        ),
+        CheckRow(
+            "حجم ووقف",
+            "مخاطرة ${fmtNum(state.effectiveRiskPct(), 2)}% • مراكز ${state.positions.size}/3",
+            state.positions.size < 3 && !state.killSwitch
+        ),
+        CheckRow(
+            "زخم اتجاه 15د",
+            "${trendBest?.let { fmtNum(it, 2) + "%" } ?: "—"} / 0.30%",
+            (trendBest ?: 0.0) >= 0.30
+        )
+    )
+    McCardBox(title = "فحوص قبل الصفقة — قيم فعلية", modifier = modifier) {
+        for (row in rows) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (row.ok) "✓" else "✕",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (row.ok) McGreen else McRed,
+                    modifier = Modifier.width(26.dp)
+                )
+                Text(
+                    text = row.name,
+                    fontSize = 17.sp,
+                    color = McText,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = row.value,
+                    fontSize = 16.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = McMuted
+                )
+            }
+            val fraction = if (row.ok) 1f else 0.25f
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = tween(durationMillis = 600),
+                label = "check-${row.name}"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(Color(0xFF071222), RoundedCornerShape(3.dp))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFraction)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (row.ok) McGreen else McRed)
+                )
+            }
+        }
+        Text(
+            text = "فحصا الارتباط والحافة من Lead-Lag الظل للشرح فقط، لا يفتحان صفقات.",
+            fontSize = 14.sp,
+            color = McMuted
+        )
+    }
+}
+
+@Composable
+private fun RadarCard(
+    state: BrainState,
+    angle: Float,
+    pulseValue: Float,
+    modifier: Modifier = Modifier
+) {
+    McCardBox(title = "Radar — قرب الإشارة", modifier = modifier) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(250.dp)
+                .background(Color(0xFF071222), RoundedCornerShape(10.dp))
+        ) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxRadius = min(size.width, size.height) / 2f - 26f
+            for (ring in 1..3) {
+                drawCircle(
+                    color = McBorder.copy(alpha = 0.7f),
+                    radius = maxRadius * ring / 3f,
+                    center = center,
+                    style = Stroke(width = 1.5f)
+                )
+            }
+            drawLine(McBorder, Offset(center.x - maxRadius, center.y), Offset(center.x + maxRadius, center.y), 1.5f)
+            drawLine(McBorder, Offset(center.x, center.y - maxRadius), Offset(center.x, center.y + maxRadius), 1.5f)
+            val sweepTheta = angle * 3f * PI.toFloat() / 180f
+            for (trail in 0..10) {
+                val t = sweepTheta - trail * 0.045f
+                drawLine(
+                    color = McTeal.copy(alpha = 0.55f * (1f - trail / 11f)),
+                    start = center,
+                    end = Offset(center.x + maxRadius * cos(t), center.y + maxRadius * sin(t)),
+                    strokeWidth = 5f,
+                    cap = StrokeCap.Round
+                )
+            }
+            val paint = android.graphics.Paint().apply {
+                color = android.graphics.Color.rgb(230, 241, 251)
+                textSize = 30f
+                isAntiAlias = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            for (index in SYMBOLS.indices) {
+                val sym = SYMBOLS[index]
+                val trend = state.trendSignals.firstOrNull { it.symbol == sym }
+                val roc = abs(trend?.rocPct ?: 0.0)
+                // الأقرب للمركز = زخم أقوى وأقرب لعتبة الإشارة
+                val proximity = (roc / 0.30).coerceIn(0.0, 1.0)
+                val r = maxRadius * (1.0 - 0.78 * proximity).toFloat()
+                val theta = (index * 360f / SYMBOLS.size - 90f) * PI.toFloat() / 180f
+                val pos = Offset(center.x + r * cos(theta), center.y + r * sin(theta))
+                val dotColor = when {
+                    trend != null && trend.direction != 0 -> McAmber
+                    (trend?.rocPct ?: 0.0) >= 0.0 -> McGreen
+                    else -> McRed
+                }
+                drawCircle(
+                    color = dotColor.copy(alpha = 0.30f + 0.35f * pulseValue),
+                    radius = 15f + 6f * pulseValue,
+                    center = pos
+                )
+                drawCircle(color = dotColor, radius = 8f, center = pos)
+                drawContext.canvas.nativeCanvas.drawText(sym, pos.x + 13f, pos.y + 10f, paint)
+            }
+        }
+        Text(
+            text = "النقطة الأقرب للمركز = زخم ساعتين أقرب لعتبة 0.30% فأعلى. أصفر = مرشح اتجاه الآن.",
+            fontSize = 14.sp,
+            color = McMuted
+        )
+    }
+}
+
+@Composable
+private fun PositionsCard(
+    state: BrainState,
+    onDetail: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    McCardBox(title = "مراكز ورقية — P&L", modifier = modifier) {
+        if (state.positions.isEmpty()) {
+            Text(
+                text = "لا مراكز مفتوحة الآن. آخر المغلقة:",
+                fontSize = 17.sp,
+                color = McMuted
+            )
+            val recent = state.closed.takeLast(3).reversed()
+            if (recent.isEmpty()) {
+                Text(text = "لا صفقات مغلقة بعد.", fontSize = 17.sp, color = McMuted)
+            }
+            for (trade in recent) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .clickable {
+                            onDetail(
+                                "${trade.symbol} — ${trade.engine}",
+                                "دخول ${fmtPrice(trade.entryPrice)} ← خروج ${fmtPrice(trade.exitPrice)}، " +
+                                    "صافي بعد التكاليف ${fmtMoney(trade.netPnl)}، سبب الإغلاق: ${trade.exitReason}."
+                            )
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${if (trade.direction > 0) "شراء" else "بيع"} ${trade.symbol}",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = McText,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${if (trade.netPnl >= 0.0) "+" else ""}${fmtMoney(trade.netPnl)}",
+                        fontSize = 17.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (trade.netPnl >= 0.0) McGreen else McRed
+                    )
+                }
+            }
+        } else {
+            for (pos in state.positions) {
+                val price = state.latestPrice(pos.symbol) ?: pos.entryPrice
+                val pnl = pos.direction * (price - pos.entryPrice) * pos.qty
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .background(Color(0xFF071222), RoundedCornerShape(10.dp))
+                        .clickable {
+                            onDetail(
+                                "${pos.symbol} — ${pos.engine}",
+                                "السبب: ${pos.reason} دخول ${fmtPrice(pos.entryPrice)}، حالي ${fmtPrice(price)}، " +
+                                    "وقف ${fmtPrice(pos.stopPrice)}، هدف ${fmtPrice(pos.takePrice)}، " +
+                                    "انتهاء زمني ${fmtTime(pos.expiryTime)}. الإغلاق اليدوي من قسم المراكز في الأقسام."
+                            )
+                        }
+                        .padding(10.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${if (pos.direction > 0) "شراء" else "بيع ورقي"} ${pos.symbol}",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = McText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${if (pnl >= 0.0) "+" else ""}${fmtMoney(pnl)}",
+                            fontSize = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pnl >= 0.0) McGreen else McRed
+                        )
+                    }
+                    Text(
+                        text = "دخول ${fmtPrice(pos.entryPrice)} • حالي ${fmtPrice(price)} • حجم ${fmtMoney(pos.notional)}",
+                        fontSize = 15.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = McMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfidenceMini(state: BrainState, modifier: Modifier = Modifier) {
+    McCardBox(title = "بطاقة الثقة — الحكم", modifier = modifier) {
+        for (card in state.confidenceCards()) {
+            Text(
+                text = "${card.engine}: ${card.trades} صفقة • فوز ${fmtNum(card.winRatePct, 1)}% " +
+                    "[${fmtNum(card.winLowPct, 1)}، ${fmtNum(card.winHighPct, 1)}]",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = McText
+            )
+            Text(
+                text = "عائد متوقع ${fmtMoney(card.expectancy)} [${fmtMoney(card.expLow)}، ${fmtMoney(card.expHigh)}]",
+                fontSize = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                color = McMuted
+            )
+            Text(text = card.verdict, fontSize = 15.sp, color = McAmber)
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+        Text(text = "Kelly صفر ما دامت فترة الحافة تشمل الصفر.", fontSize = 14.sp, color = McMuted)
+    }
+}
+
+@Composable
+private fun LogStrip(state: BrainState, modifier: Modifier = Modifier) {
+    McCardBox(title = "سجل القرارات — آخر ما حدث", modifier = modifier) {
+        if (state.audit.isEmpty()) {
+            Text(text = "بانتظار أول قرار…", fontSize = 16.sp, color = McMuted)
+            return@McCardBox
+        }
+        for (entry in state.audit.takeLast(6).reversed()) {
+            Text(
+                text = "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}",
+                fontSize = 15.sp,
+                color = McMuted,
+                maxLines = 2,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+    }
+}

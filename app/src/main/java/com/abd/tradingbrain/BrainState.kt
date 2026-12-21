@@ -64,6 +64,8 @@ class BrainState(context: Context) {
     var backgroundEnabled by mutableStateOf(false)
     var tradeNotifications by mutableStateOf(true)
     var serviceRunning by mutableStateOf(false)
+    // تخفيف حركة لوحة القيادة (v2.2، عرض فقط): يوقف المؤثرات الثقيلة.
+    var reduceMotion by mutableStateOf(false)
 
     // تنبيهات فتح/إغلاق المراكز وحد الخسارة اليومي؛ الخدمة الأمامية تسجّل المستمع.
     var eventListener: ((String, String) -> Unit)? = null
@@ -95,6 +97,7 @@ class BrainState(context: Context) {
         load()
         backgroundEnabled = prefs.getBoolean("background_enabled", false)
         tradeNotifications = prefs.getBoolean("trade_notifications", true)
+        reduceMotion = prefs.getBoolean("reduce_motion", false)
         // ترحيل v1.2 مرة واحدة: عتبات معايرة على 28 يومًا بدل عتبات v1.1
         // التي أثبت سجل عبد والمعايرة أنها لا تفتح أي صفقة عمليًا.
         // الرصيد والمراكز والسجل لا تُمس.
@@ -135,6 +138,20 @@ class BrainState(context: Context) {
                 "مختبر v2.1",
                 "إصلاح سجل فقط: فحوص Lead-Lag الظل ورفض القواطع المتكرر " +
                     "تُلخّص كل ساعة على الأكثر بدل سطر كل دقيقة، مع ملخص يومي. " +
+                    "لا تغيير في التداول أو العتبات أو القواطع."
+            )
+            save()
+        }
+        // ترحيل v2.2 مرة واحدة: لوحة قيادة واحدة قابلة للتكبير.
+        // واجهة فقط — لا تغيير في التداول أو العتبات أو القواطع أو الأحجام،
+        // والرصيد والمراكز والسجلات لا تُمس.
+        if (!prefs.getBoolean("v22_migrated", false)) {
+            prefs.edit().putBoolean("v22_migrated", true).apply()
+            recordExperiment("ترحيل v2.2", "لوحة قيادة واحدة قابلة للتكبير — واجهة فقط، لا تغيير تداول.")
+            log(
+                "مختبر v2.2",
+                "الشاشة الرئيسية أصبحت لوحة قيادة واحدة حية قابلة للتكبير بالقرص " +
+                    "والسحب، بعجلة وكلاء ورادار وفحوص فعلية. واجهة فقط: " +
                     "لا تغيير في التداول أو العتبات أو القواطع."
             )
             save()
@@ -200,6 +217,11 @@ class BrainState(context: Context) {
         backgroundEnabled = value
         prefs.edit().putBoolean("background_enabled", value).apply()
         save()
+    }
+
+    fun updateReduceMotion(value: Boolean) {
+        reduceMotion = value
+        prefs.edit().putBoolean("reduce_motion", value).apply()
     }
 
     fun updateTradeNotifications(value: Boolean) {

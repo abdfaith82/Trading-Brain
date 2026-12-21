@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -84,6 +85,8 @@ fun TradingBrainApp() {
     val state = remember { BrainStore.get(ctx.applicationContext) }
     val scope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
+    var showSections by remember { mutableStateOf(false) }
+    BackHandler(enabled = showSections) { showSections = false }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -114,13 +117,22 @@ fun TradingBrainApp() {
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(modifier = Modifier.fillMaxSize(), color = BgColor) {
-                Column(
+                if (!showSections) {
+                    MissionControl(
+                        state = state,
+                        onOpenSections = { showSections = true },
+                        onRefresh = { scope.launch { state.refresh() } }
+                    )
+                } else Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    OutlinedButton(onClick = { showSections = false }) {
+                        Text(text = "← عودة إلى لوحة القيادة")
+                    }
                     Text(
                         text = "عقل التداول — Trading Brain",
                         fontSize = 24.sp,
