@@ -66,6 +66,24 @@ class BrainState(context: Context) {
     var serviceRunning by mutableStateOf(false)
     // تخفيف حركة لوحة القيادة (v2.2، عرض فقط): يوقف المؤثرات الثقيلة.
     var reduceMotion by mutableStateOf(false)
+    // واقعية v2.3: ticks حية bid/ask، دفتر مصغر، أحداث عرض حية منفصلة
+    // عن سجل التدقيق، أوامر بشكل حقيقي، ومقطع تجربة جديد.
+    var ticks by mutableStateOf<Map<String, Tick>>(emptyMap())
+    var prevTickMid by mutableStateOf<Map<String, Double>>(emptyMap())
+    var tickSource by mutableStateOf("")
+    var depthBids by mutableStateOf<List<DepthLevel>>(emptyList())
+    var depthAsks by mutableStateOf<List<DepthLevel>>(emptyList())
+    var depthSymbol by mutableStateOf("")
+    var liveEvents by mutableStateOf<List<LiveEvent>>(emptyList())
+    var orders by mutableStateOf<List<OrderRecord>>(emptyList())
+    var ordersSent by mutableStateOf(0)
+    var ordersFilled by mutableStateOf(0)
+    var ordersRejected by mutableStateOf(0)
+    var agentPulseMs by mutableStateOf<Map<String, Long>>(emptyMap())
+    var lightData by mutableStateOf(false)
+    var segmentStartMs by mutableStateOf(0L)
+    private var tickCount: Int = 0
+    private var orderSeq: Long = 0L
 
     // تنبيهات فتح/إغلاق المراكز وحد الخسارة اليومي؛ الخدمة الأمامية تسجّل المستمع.
     var eventListener: ((String, String) -> Unit)? = null
@@ -98,6 +116,7 @@ class BrainState(context: Context) {
         backgroundEnabled = prefs.getBoolean("background_enabled", false)
         tradeNotifications = prefs.getBoolean("trade_notifications", true)
         reduceMotion = prefs.getBoolean("reduce_motion", false)
+        lightData = prefs.getBoolean("light_data", false)
         // ترحيل v1.2 مرة واحدة: عتبات معايرة على 28 يومًا بدل عتبات v1.1
         // التي أثبت سجل عبد والمعايرة أنها لا تفتح أي صفقة عمليًا.
         // الرصيد والمراكز والسجل لا تُمس.
@@ -156,8 +175,110 @@ class BrainState(context: Context) {
             )
             save()
         }
+        // ترحيل v2.3 مرة واحدة: تنفيذ واقعي (bid/ask، انزلاق متغير،
+        // رسم taker، اقتراض مكشوف، هامش محجوز، أوامر جزئية/مرفوضة)
+        // وشاشة عمليات حية. مقطع تجربة جديد: الإحصاءات تُفصل حسب المقطع،
+        // والمراكز القديمة تُدار حتى الإغلاق بقواعد الخروج الجديدة.
+        if (!prefs.getBoolean("v23_migrated", false)) {
+            prefs.edit().putBoolean("v23_migrated", true).apply()
+            segmentStartMs = System.currentTimeMillis()
+            recordExperiment(
+                "مقطع v2.3 واقعي",
+                "تنفيذ عند bid/ask حي + انزلاق حسب التقلب والحجم + رسم taker 0.10% " +
+                    "+ اقتراض مكشوف 0.03%/يوم + هامش محجوز + تنفيذ جزئي/رفض موثق. " +
+                    "إحصاءات هذا المقطع منفصلة عن السابق."
+            )
+            log(
+                "مختبر v2.3",
+                "أصبح التنفيذ الورقي أقرب للسوق: شراء عند ask وبيع عند bid من " +
+                    "بيانات حية، انزلاق متغير، رسم taker 0.10%، اقتراض للبيع المكشوف، " +
+                    "هامش محجوز يظهر متاح/محجوز، وأوامر بحالات وتنفيذ جزئي. " +
+                    "ما زال ورقيًا بالكامل ولا حافة مثبتة."
+            )
+            save()
+        }
         settingsSnapshot = settingsText()
     }
+
+    // حدث عرض حي لشريط العمليات (منفصل عن سجل التدقيق المجمع v2.1).
+    fun emitLive(agent: String, text: String, kind: String) {
+        val now = System.currentTimeMillis()
+        liveEvents = (liveEvents + LiveEvent(now, agent, text, kind)).takeLast(40)
+        val pulseKey = when {
+            agent.startsWith("قاطع") || agent.startsWith("قواطع") -> "المخاطرة والقواطع"
+            else -> agent
+        }
+        agentPulseMs = agentPulseMs + (pulseKey to now)
+    }
+
+    fun focusSymbol(): String {
+        positions.firstOrNull()?.let { return it.symbol }
+        trendSignals.maxByOrNull { abs(it.rocPct) }?.let { return it.symbol }
+        return "BTC"
+    }
+
+    fun updateLightData(value: Boolean) {
+        lightData = value
+        prefs.edit().putBoolean("light_data", value).apply()
+        emitLive("البيانات", if (value) "وضع بيانات خفيفة: ticks كل 15 ثانية" else "وضع بيانات حية: ticks كل 5 ثوانٍ", "info")
+    }
+
+    // جلب bid/ask حي؛ عند الفشل يبقى آخر tick موسومًا بوقته ولا يُمسح.
+    suspend fun refreshTicks() {
+        try {
+            val fetched = withContext(Dispatchers.IO) { MarketData.fetchBookTickers() }
+            if (fetched.isNotEmpty()) {
+                prevTickMid = ticks.mapValues { it.value.mid }
+                val merged = HashMap(ticks)
+                merged.putAll(fetched)
+                ticks = merged
+                tickSource = fetched.values.firstOrNull()?.source ?: tickSource
+                tickCount += 1
+                // دفتر العملة المركزة: كل tick في الوضع الحي، وكل ثالث في الخفيف.
+                if (!lightData || tickCount % 3 == 0) {
+                    val focus = focusSymbol()
+                    try {
+                        val depth = withContext(Dispatchers.IO) { MarketData.fetchDepth(focus) }
+                        depthBids = depth.first
+                        depthAsks = depth.second
+                        depthSymbol = focus
+                    } catch (e: Exception) {
+                        // يبقى الدفتر السابق معروضًا كما هو.
+                    }
+                }
+                accrueBorrow()
+                checkExitsLive()
+            }
+        } catch (e: Exception) {
+            // لا مسح: آخر أسعار حية تبقى مع وقتها في الواجهة.
+        }
+    }
+
+    // اقتراض البيع المكشوف: 0.03%/يوم من الحجم، يخصم تدريجيًا ويوثق عند الإغلاق.
+    private fun accrueBorrow() {
+        val now = System.currentTimeMillis()
+        var changed = false
+        val updated = positions.map { pos ->
+            if (pos.direction >= 0) pos
+            else {
+                val from = if (pos.lastBorrowMs > 0L) pos.lastBorrowMs else pos.entryTime
+                val elapsedDays = (now - from).coerceAtLeast(0L) / 86_400_000.0
+                val charge = pos.notional * BORROW_DAILY_RATE * elapsedDays
+                if (charge > 0.0) {
+                    balance -= charge
+                    changed = true
+                    pos.copy(borrowAccrued = pos.borrowAccrued + charge, lastBorrowMs = now)
+                } else pos
+            }
+        }
+        if (changed) {
+            positions = updated
+            save()
+        }
+    }
+
+    fun marginReserved(): Double =
+        positions.sumOf { if (it.marginReserved > 0.0) it.marginReserved else it.notional }
 
     fun recordExperiment(kind: String, detail: String) {
         experiments = (experiments + ExperimentEntry(System.currentTimeMillis(), kind, detail))
@@ -170,9 +291,12 @@ class BrainState(context: Context) {
     }
 
     fun confidenceCards(): List<ConfidenceCard> {
+        // مقطع v2.3 الواقعي منفصل عن الكلي حتى لا تختلط العينات.
+        val seg = closed.filter { it.segment == SEGMENT_V23 }
         return listOf(
-            Stats.confidenceCard("Lead-Lag (ظل)", closed.filter { it.engine == "Lead-Lag" }),
-            Stats.confidenceCard("اتجاه 15د تجريبي", closed.filter { it.engine == "اتجاه 15د" })
+            Stats.confidenceCard("اتجاه 15د — مقطع v2.3 واقعي", seg.filter { it.engine == "اتجاه 15د" }),
+            Stats.confidenceCard("اتجاه 15د تجريبي — الكلي", closed.filter { it.engine == "اتجاه 15د" }),
+            Stats.confidenceCard("Lead-Lag (ظل) — الكلي", closed.filter { it.engine == "Lead-Lag" })
         )
     }
 
@@ -245,13 +369,19 @@ class BrainState(context: Context) {
     }
 
     fun latestPrice(symbol: String): Double? {
-        return candles[symbol]?.lastOrNull()?.close
+        return ticks[symbol]?.mid ?: candles[symbol]?.lastOrNull()?.close
+    }
+
+    // سعر الخروج الواقعي: بيع الطويل عند bid وشراء المكشوف عند ask.
+    fun exitQuote(symbol: String, direction: Int): Double? {
+        val tick = ticks[symbol] ?: return candles[symbol]?.lastOrNull()?.close
+        return if (direction > 0) tick.bid else tick.ask
     }
 
     fun unrealized(): Double {
         var sum = 0.0
         for (pos in positions) {
-            val price = latestPrice(pos.symbol) ?: pos.entryPrice
+            val price = exitQuote(pos.symbol, pos.direction) ?: pos.entryPrice
             sum += pos.direction * (price - pos.entryPrice) * pos.qty
         }
         return sum
@@ -260,8 +390,7 @@ class BrainState(context: Context) {
     fun equity(): Double = balance + unrealized()
 
     fun cashAvailable(): Double {
-        val reserved = positions.sumOf { it.notional }
-        return max(0.0, balance - reserved)
+        return max(0.0, balance - marginReserved())
     }
 
     fun maxDrawdownPct(): Double {
@@ -308,6 +437,7 @@ class BrainState(context: Context) {
     // رفض قاطع متكرر لنفس السبب: الأول فورًا، والتكرارات ملخص ساعي
     // مع العدد وأعلى تعرض شوهد. سبب مختلف يُسجل فورًا (v2.1).
     private fun logBreaker(agent: String, text: String) {
+        emitLive(agent, text, "breaker")
         val now = System.currentTimeMillis()
         // رفض العنقود يُجمّع عبر العملات والصيغتين (منع/رفض مركز) كمفتاح واحد.
         val key = if (text.contains("التعرض بوزن بيتا")) "cluster"
@@ -418,6 +548,7 @@ class BrainState(context: Context) {
             } else {
                 "اتصال جزئي: وصلت ${ok.size} من ${SYMBOLS.size} عملات؛ الباقي من البيانات السابقة."
             }
+            refreshTicks()
             rollDayIfNeeded()
             checkExits()
             checkDailyHalt()
@@ -474,6 +605,7 @@ class BrainState(context: Context) {
                     "الآن ${fmtMoney(equity())}، ${daySummaryText(dayKey)}، " +
                     "وفعّل حد الخسارة اليومي 2%."
             )
+            emitLive("مراقب الرصيد", "حد الخسارة اليومي 2% أوقف التداول اليوم", "breaker")
             notifyEvent(
                 "توقف التداول الورقي اليوم",
                 "بلغ التراجع حد الخسارة اليومي 2% (${fmtMoney(equity())})."
@@ -481,20 +613,152 @@ class BrainState(context: Context) {
         }
     }
 
+    // خروج داخل الشمعة: أعلى/أدنى آخر شمعة دقيقة، وعند لمس الوقف والهدف
+    // معًا يُفترض الوقف أولًا (محافظ)، وعند فجوة سعرية التنفيذ عند الفتح الأسوأ.
     private fun checkExits() {
         val now = System.currentTimeMillis()
         for (pos in positions.toList()) {
-            val price = latestPrice(pos.symbol) ?: continue
-            val hitStop = (pos.direction > 0 && price <= pos.stopPrice) ||
-                (pos.direction < 0 && price >= pos.stopPrice)
-            val hitTake = (pos.direction > 0 && price >= pos.takePrice) ||
-                (pos.direction < 0 && price <= pos.takePrice)
+            val candle = candles[pos.symbol]?.lastOrNull()
+            val quote = exitQuote(pos.symbol, pos.direction)
+            if (candle == null && quote == null) continue
+            val high = candle?.high ?: quote!!
+            val low = candle?.low ?: quote!!
+            val open = candle?.open ?: quote!!
+            val hitStop = if (pos.direction > 0) low <= pos.stopPrice else high >= pos.stopPrice
+            val hitTake = if (pos.direction > 0) high >= pos.takePrice else low <= pos.takePrice
             when {
-                hitStop -> closePosition(pos, price, "وقف خسارة")
-                hitTake -> closePosition(pos, price, "جني ربح")
-                now >= pos.expiryTime -> closePosition(pos, price, "وقف زمني")
+                hitStop -> {
+                    val gap = if (pos.direction > 0) open < pos.stopPrice else open > pos.stopPrice
+                    closePosition(pos, if (gap) open else pos.stopPrice,
+                        if (gap) "وقف خسارة (فجوة سعرية)" else "وقف خسارة")
+                }
+                hitTake -> closePosition(pos, pos.takePrice, "جني ربح")
+                now >= pos.expiryTime -> closePosition(pos, quote ?: pos.entryPrice, "وقف زمني")
             }
         }
+    }
+
+    // خروج حي بين الدقائق عند bid/ask الفعلي.
+    private fun checkExitsLive() {
+        for (pos in positions.toList()) {
+            val tick = ticks[pos.symbol] ?: continue
+            val quote = if (pos.direction > 0) tick.bid else tick.ask
+            val hitStop = if (pos.direction > 0) quote <= pos.stopPrice else quote >= pos.stopPrice
+            val hitTake = if (pos.direction > 0) quote >= pos.takePrice else quote <= pos.takePrice
+            when {
+                hitStop -> closePosition(pos, pos.stopPrice, "وقف خسارة")
+                hitTake -> closePosition(pos, pos.takePrice, "جني ربح")
+            }
+        }
+    }
+
+    // انزلاق متغير: أساس + تقلب + أثر حجم الأمر في سيولة الشمعة.
+    private fun slipBpFor(symbol: String, notional: Double, atrPct: Double): Double {
+        val candle = candles[symbol]?.lastOrNull()
+        val quoteVol = if (candle != null) candle.volume * candle.close else 0.0
+        val impactBp = if (quoteVol > 0.0) min(15.0, notional / quoteVol * 10000.0 * 0.25) else 5.0
+        return (1.5 + atrPct * 8.0 + impactBp).coerceIn(1.0, 40.0)
+    }
+
+    private fun roundPrice(price: Double): Double {
+        val tick = when {
+            price >= 1000.0 -> 0.01
+            price >= 10.0 -> 0.001
+            price >= 1.0 -> 0.0001
+            else -> 0.00001
+        }
+        return kotlin.math.round(price / tick) * tick
+    }
+
+    private fun roundQty(qty: Double, price: Double): Double {
+        val step = when {
+            price >= 1000.0 -> 0.00001
+            price >= 10.0 -> 0.0001
+            else -> 0.001
+        }
+        return kotlin.math.floor(qty / step) * step
+    }
+
+    private fun recordOrder(order: OrderRecord) {
+        orders = (orders + order).takeLast(60)
+        ordersSent += 1
+        when (order.status) {
+            "مرفوض", "منتهٍ" -> ordersRejected += 1
+            else -> ordersFilled += 1
+        }
+    }
+
+    // تنفيذ فتح واقعي: أمر بحالة وتأخير محاكى، عند ask/bid، انزلاق متغير،
+    // رسم taker، تنفيذ جزئي بسقف سيولة، هامش محجوز، ورفض موثق.
+    private fun executeOpen(
+        engine: String, symbol: String, direction: Int, notionalReq: Double,
+        stopPct: Double, takeMult: Double, expiryMin: Long, reason: String, atrPct: Double
+    ): Boolean {
+        val sentMs = System.currentTimeMillis()
+        val latencyMs = 180L + (sentMs % 420L)
+        orderSeq += 1
+        val orderId = orderSeq
+        val side = if (direction > 0) "شراء" else "بيع مكشوف"
+        val tick = ticks[symbol]
+        val refPrice = tick?.mid ?: latestPrice(symbol) ?: 0.0
+        fun reject(note: String): Boolean {
+            recordOrder(OrderRecord(orderId, symbol, side, "مرفوض", notionalReq, 0.0,
+                refPrice, 0.0, tick?.spreadBp ?: 0.0, 0.0, 0.0, sentMs, sentMs + latencyMs, note))
+            emitLive("المنفّذ الورقي", "أمر $side $symbol مرفوض: $note", "reject")
+            log("المنفّذ الورقي", "رُفض أمر $side $symbol (${fmtMoney(notionalReq)}): $note")
+            save()
+            return false
+        }
+        if (refPrice <= 0.0) return reject("لا سعر حي متاح")
+        if (notionalReq < MIN_NOTIONAL) return reject("دون الحد الأدنى ${fmtMoney(MIN_NOTIONAL)}")
+        // سقف سيولة: لا أكثر من 0.5% من قيمة آخر شمعة دقيقة؛ الباقي يُلغى.
+        val candle = candles[symbol]?.lastOrNull()
+        val quoteVol = if (candle != null) candle.volume * candle.close else 0.0
+        val liquidityCap = if (quoteVol > 0.0) quoteVol * 0.005 else notionalReq
+        var filled = min(notionalReq, liquidityCap)
+        val partial = filled < notionalReq - 0.01
+        if (filled < MIN_NOTIONAL) return reject("سيولة الشمعة لا تكفي للحد الأدنى")
+        val margin = if (direction > 0) filled else filled * 0.5
+        if (margin > cashAvailable()) {
+            return reject("هامش مطلوب ${fmtMoney(margin)} فوق المتاح ${fmtMoney(cashAvailable())}")
+        }
+        val bid = tick?.bid ?: refPrice * 0.9999
+        val ask = tick?.ask ?: refPrice * 1.0001
+        val spreadBp = if (refPrice > 0.0) (ask - bid) / refPrice * 10000.0 else 0.0
+        val slipBp = slipBpFor(symbol, filled, atrPct)
+        val rawExec = if (direction > 0) ask * (1.0 + slipBp / 10000.0)
+        else bid * (1.0 - slipBp / 10000.0)
+        val execPrice = roundPrice(rawExec)
+        val qty = roundQty(filled / execPrice, execPrice)
+        if (qty <= 0.0) return reject("الكمية بعد التقريب صفر")
+        filled = qty * execPrice
+        val fee = filled * TAKER_FEE_RATE
+        balance -= fee
+        val now = sentMs + latencyMs
+        val fullReason = reason + " تنفيذ واقعي: مرجعي ${fmtPrice(refPrice)}، bid ${fmtPrice(bid)}، " +
+            "ask ${fmtPrice(ask)}، سبريد ${fmtNum(spreadBp, 1)}bp، انزلاق ${fmtNum(slipBp, 1)}bp، " +
+            "رسم taker ${fmtMoney(fee)}، تأخير محاكى ${latencyMs}ms" +
+            if (partial) "، تنفيذ جزئي ${fmtMoney(filled)} من ${fmtMoney(notionalReq)} والباقي أُلغي لسيولة الشمعة." else "."
+        positions = positions + Position(
+            engine = engine, symbol = symbol, direction = direction,
+            entryPrice = execPrice, qty = qty, notional = filled, entryFee = fee,
+            entryTime = now, expiryTime = now + expiryMin * 60_000L,
+            stopPrice = roundPrice(execPrice * (1.0 - direction * stopPct)),
+            takePrice = roundPrice(execPrice * (1.0 + direction * stopPct * takeMult)),
+            reason = fullReason, segment = SEGMENT_V23, refPrice = refPrice,
+            bid = bid, ask = ask, spreadBp = spreadBp, slipBp = slipBp,
+            marginReserved = if (direction > 0) filled else filled * 0.5,
+            lastBorrowMs = now
+        )
+        recordOrder(OrderRecord(orderId, symbol, side, if (partial) "جزئي" else "مُنفذ",
+            notionalReq, filled, refPrice, execPrice, spreadBp, slipBp, fee,
+            sentMs, now, if (partial) "الباقي أُلغي: سقف سيولة 0.5% من الشمعة" else "تنفيذ كامل عند ${if (direction > 0) "ask" else "bid"}"))
+        emitLive("المنفّذ الورقي",
+            "أمر $side $symbol ${if (partial) "جزئي" else "مُنفذ"} ${fmtMoney(filled)} @ ${fmtPrice(execPrice)} سبريد ${fmtNum(spreadBp, 1)}bp", "fill")
+        log("المنفّذ الورقي", "فتح مركز — $fullReason")
+        notifyEvent("فتح مركز ورقي $side $symbol ($engine)", fullReason)
+        save()
+        return true
     }
 
     // Lead-Lag في v2.0 ظل تعليمي فقط: تُحسب الإشارات والعدادات وأقرب
@@ -540,6 +804,7 @@ class BrainState(context: Context) {
                 "وكيل الرفض: ظل تعليمي، لا صفقات Lead-Lag ← " +
                 "المنفّذ الورقي: 0 من Lead-Lag (ظل)"
         checksCount += 1
+        emitLive("الماسح", "فحص دقيقة: نبضة BTC ${fmtNum(impulse, 1)}bp، مرشحون $scanned، ارتباط اجتاز $corrPassed", "scan")
         val best = signals.maxByOrNull { it.edgeBp }
         if (best != null) {
             nearestSignal = "أقرب إشارة الآن: ${best.symbol} حافة ${fmtNum(best.edgeBp, 1)}bp " +
@@ -556,6 +821,7 @@ class BrainState(context: Context) {
                 else -> rejectOther += 1
             }
             // v2.1: سطر الظل المتكرر يُجمّع ساعيًا؛ أي سبب آخر يُسجل كما هو.
+            emitLive("وكيل الرفض", reasonText, "reject")
             if (reasonText.startsWith("Lead-Lag ظل")) {
                 noteShadowCheck()
             } else {
@@ -605,13 +871,15 @@ class BrainState(context: Context) {
         val candidate = trendSignals.firstOrNull { sig ->
             sig.direction != 0 && positions.none { it.symbol == sig.symbol }
         } ?: return
+        emitLive("اتجاه 15د تجريبي",
+            "مرشح ${candidate.symbol} زخم ${fmtNum(candidate.rocPct, 2)}% — يُرسل للمنفّذ الواقعي", "order")
         openTrendPosition(candidate)
     }
 
     private fun openTrendPosition(sig: TrendSignal): Boolean {
         val eq = equity()
         val notional = Engine.notionalFor(eq, effectiveRiskPct(), sig.stopPct)
-        if (notional < 10.0 || notional > cashAvailable()) return false
+        if (notional < MIN_NOTIONAL) return false
         val candBeta = if (sig.symbol == "BTC") 1.0
         else signals.firstOrNull { it.symbol == sig.symbol }?.beta ?: 1.0
         val projected = betaExposurePct() +
@@ -623,34 +891,18 @@ class BrainState(context: Context) {
             )
             return false
         }
-        val entryExec = sig.price * (1.0 + sig.direction * SLIP_RATE)
-        val entryFee = notional * FEE_RATE
-        balance -= entryFee
-        val now = System.currentTimeMillis()
-        val dirText = if (sig.direction > 0) "شراء" else "بيع ورقي"
+        val dirText = if (sig.direction > 0) "شراء" else "بيع مكشوف"
         val reason = "محرك اتجاه تجريبي 15د — $dirText ${sig.symbol}: زخم ساعتين " +
             "${fmtNum(sig.rocPct, 2)}%، EMA20 ${if (sig.direction > 0) "فوق" else "تحت"} EMA50، " +
-            "ATR ${fmtNum(sig.atrPct, 2)}%، حجم ${fmtMoney(notional)} بمخاطرة " +
-            "${fmtNum(riskPct, 2)}% ووقف ${fmtNum(sig.stopPct * 100, 2)}% وهدف ضعف الوقف."
-        positions = positions + Position(
-            engine = "اتجاه 15د",
-            symbol = sig.symbol,
-            direction = sig.direction,
-            entryPrice = entryExec,
-            qty = notional / entryExec,
-            notional = notional,
-            entryFee = entryFee,
-            entryTime = now,
-            expiryTime = now + Engine.TREND_EXPIRY_MIN * 60_000L,
-            stopPrice = entryExec * (1.0 - sig.direction * sig.stopPct),
-            takePrice = entryExec *
-                (1.0 + sig.direction * sig.stopPct * Engine.TREND_TAKE_MULT),
-            reason = reason
+            "ATR ${fmtNum(sig.atrPct, 2)}%، حجم مطلوب ${fmtMoney(notional)} بمخاطرة " +
+            "${fmtNum(effectiveRiskPct(), 2)}% ووقف ${fmtNum(sig.stopPct * 100, 2)}% وهدف ضعف الوقف."
+        return executeOpen(
+            engine = "اتجاه 15د", symbol = sig.symbol, direction = sig.direction,
+            notionalReq = notional, stopPct = sig.stopPct,
+            takeMult = Engine.TREND_TAKE_MULT,
+            expiryMin = Engine.TREND_EXPIRY_MIN.toLong(), reason = reason,
+            atrPct = sig.atrPct
         )
-        log("المنفّذ الورقي", "فتح مركز — $reason")
-        notifyEvent("فتح مركز ورقي $dirText ${sig.symbol} (اتجاه)", reason)
-        save()
-        return true
     }
 
     fun engineStats(engine: String): Triple<Int, Double, Double> {
@@ -720,35 +972,61 @@ class BrainState(context: Context) {
 
     fun closePosition(pos: Position, rawPrice: Double, reason: String) {
         if (positions.none { it === pos || (it.symbol == pos.symbol && it.entryTime == pos.entryTime) }) return
-        val exitExec = rawPrice * (1.0 - pos.direction * SLIP_RATE)
-        val gross = pos.direction * (exitExec - pos.entryPrice) * pos.qty
-        val exitFee = exitExec * pos.qty * FEE_RATE
-        balance += gross - exitFee
-        val net = gross - pos.entryFee - exitFee
-        positions = positions.filterNot {
+        accrueBorrow()
+        val current = positions.firstOrNull {
             it.symbol == pos.symbol && it.entryTime == pos.entryTime
+        } ?: pos
+        val sentMs = System.currentTimeMillis()
+        val latencyMs = 180L + (sentMs % 420L)
+        orderSeq += 1
+        val tick = ticks[current.symbol]
+        val bid = tick?.bid ?: rawPrice * 0.9999
+        val ask = tick?.ask ?: rawPrice * 1.0001
+        val mid = tick?.mid ?: rawPrice
+        val spreadBp = if (mid > 0.0) (ask - bid) / mid * 10000.0 else 0.0
+        val slipBp = (1.5 + spreadBp * 0.5).coerceIn(1.0, 40.0)
+        val isStop = reason.contains("وقف خسارة")
+        // عند الوقف/الفجوة التنفيذ بالسعر الأسوأ بين السوق والمحفّز.
+        val base = if (current.direction > 0) {
+            if (isStop) min(bid, rawPrice) else bid
+        } else {
+            if (isStop) max(ask, rawPrice) else ask
+        }
+        val exitExec = roundPrice(base * (1.0 - current.direction * slipBp / 10000.0))
+        val gross = current.direction * (exitExec - current.entryPrice) * current.qty
+        val exitFee = exitExec * current.qty * TAKER_FEE_RATE
+        balance += gross - exitFee
+        val borrow = current.borrowAccrued
+        val net = gross - current.entryFee - exitFee - borrow
+        positions = positions.filterNot {
+            it.symbol == current.symbol && it.entryTime == current.entryTime
         }
         closed = (closed + ClosedTrade(
-            engine = pos.engine,
-            symbol = pos.symbol,
-            direction = pos.direction,
-            entryPrice = pos.entryPrice,
-            exitPrice = exitExec,
-            notional = pos.notional,
-            netPnl = net,
-            entryTime = pos.entryTime,
-            exitTime = System.currentTimeMillis(),
-            exitReason = reason
+            engine = current.engine, symbol = current.symbol, direction = current.direction,
+            entryPrice = current.entryPrice, exitPrice = exitExec, notional = current.notional,
+            netPnl = net, entryTime = current.entryTime, exitTime = sentMs + latencyMs,
+            exitReason = reason, segment = current.segment,
+            entrySpreadBp = current.spreadBp, entrySlipBp = current.slipBp,
+            exitSpreadBp = spreadBp, exitSlipBp = slipBp,
+            feesTotal = current.entryFee + exitFee, borrowTotal = borrow
         )).takeLast(500)
-        val dirText = if (pos.direction > 0) "شراء" else "بيع ورقي"
+        val dirText = if (current.direction > 0) "شراء" else "بيع مكشوف"
+        recordOrder(OrderRecord(orderSeq, current.symbol, "إغلاق $dirText", "مُنفذ",
+            current.notional, exitExec * current.qty, rawPrice, exitExec,
+            spreadBp, slipBp, exitFee, sentMs, sentMs + latencyMs, reason))
+        emitLive("المسجّل",
+            "أُغلق $dirText ${current.symbol} ($reason) صافي ${fmtMoney(net)}", "close")
         log(
             "المسجّل",
-            "أُغلق مركز $dirText ${pos.symbol} (${pos.engine}) بسبب: $reason. " +
-                "دخول ${fmtPrice(pos.entryPrice)} ← خروج ${fmtPrice(exitExec)}، " +
-                "صافي بعد الرسوم والانزلاق ${fmtMoney(net)}."
+            "أُغلق مركز $dirText ${current.symbol} (${current.engine}، ${current.segment}) بسبب: $reason. " +
+                "دخول ${fmtPrice(current.entryPrice)} ← خروج ${fmtPrice(exitExec)} " +
+                "(bid ${fmtPrice(bid)}، ask ${fmtPrice(ask)}، سبريد خروج ${fmtNum(spreadBp, 1)}bp، " +
+                "انزلاق ${fmtNum(slipBp, 1)}bp، رسوم كلية ${fmtMoney(current.entryFee + exitFee)}" +
+                if (borrow > 0.0) "، اقتراض مكشوف ${fmtMoney(borrow)}" else "" +
+                ")، صافي ${fmtMoney(net)}."
         )
         notifyEvent(
-            "أُغلق مركز ورقي $dirText ${pos.symbol}",
+            "أُغلق مركز ورقي $dirText ${current.symbol}",
             "السبب: $reason — صافي بعد التكاليف ${fmtMoney(net)}"
         )
         equityHistory = (equityHistory + equity()).takeLast(1000)
@@ -756,7 +1034,7 @@ class BrainState(context: Context) {
     }
 
     fun closeManually(pos: Position) {
-        val price = latestPrice(pos.symbol)
+        val price = ticks[pos.symbol]?.mid ?: latestPrice(pos.symbol)
         if (price == null) {
             log("المنفّذ الورقي", "تعذر إغلاق ${pos.symbol} يدويًا: لا سعر حديث متاح.")
             save()
@@ -769,7 +1047,7 @@ class BrainState(context: Context) {
         killSwitch = true
         val open = positions.toList()
         for (pos in open) {
-            val price = latestPrice(pos.symbol) ?: pos.entryPrice
+            val price = ticks[pos.symbol]?.mid ?: latestPrice(pos.symbol) ?: pos.entryPrice
             closePosition(pos, price, "زر الإيقاف الفوري")
         }
         log(
@@ -810,6 +1088,12 @@ class BrainState(context: Context) {
         breakerRepeatCount = 0
         breakerMaxPct = 0.0
         lastEvaluatedCandleTime = 0L
+        orders = emptyList()
+        ordersSent = 0
+        ordersFilled = 0
+        ordersRejected = 0
+        liveEvents = emptyList()
+        segmentStartMs = System.currentTimeMillis()
         audit = emptyList()
         recordExperiment("إعادة تعيين", "حساب ورقي جديد 1000$؛ سجل التجارب محفوظ عمدًا.")
         log("مراقب الرصيد", "أُعيد تعيين الحساب الورقي إلى 1000$ ومسح المراكز والصفقات السابقة.")
@@ -975,12 +1259,16 @@ class BrainState(context: Context) {
 
     fun exportCsv(): String {
         val builder = StringBuilder()
-        builder.append("engine,symbol,direction,entry_price,exit_price,notional,net_pnl,entry_time,exit_time,exit_reason\n")
+        builder.append("engine,segment,symbol,direction,entry_price,exit_price,notional,net_pnl,entry_spread_bp,entry_slip_bp,exit_spread_bp,exit_slip_bp,fees_total,borrow_total,entry_time,exit_time,exit_reason\n")
         for (trade in closed) {
-            builder.append(trade.engine).append(",").append(trade.symbol).append(",")
+            builder.append(trade.engine).append(",").append(trade.segment).append(",")
+                .append(trade.symbol).append(",")
                 .append(trade.direction).append(",").append(trade.entryPrice).append(",")
                 .append(trade.exitPrice).append(",").append(trade.notional).append(",")
-                .append(trade.netPnl).append(",").append(trade.entryTime).append(",")
+                .append(trade.netPnl).append(",").append(trade.entrySpreadBp).append(",")
+                .append(trade.entrySlipBp).append(",").append(trade.exitSpreadBp).append(",")
+                .append(trade.exitSlipBp).append(",").append(trade.feesTotal).append(",")
+                .append(trade.borrowTotal).append(",").append(trade.entryTime).append(",")
                 .append(trade.exitTime).append(",")
                 .append(trade.exitReason.replace(",", " ")).append("\n")
         }
@@ -989,11 +1277,18 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.1 paper lab")
+        root.put("app", "Trading Brain v2.3 realistic paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
         root.put("drawdownFromPeakPct", drawdownFromPeakPct())
+        root.put("segment", SEGMENT_V23)
+        root.put("segmentStartMs", segmentStartMs)
+        root.put("cashAvailable", cashAvailable())
+        root.put("marginReserved", marginReserved())
+        root.put("ordersSent", ordersSent)
+        root.put("ordersFilled", ordersFilled)
+        root.put("ordersRejected", ordersRejected)
         val cards = JSONArray()
         for (card in confidenceCards()) {
             val obj = JSONObject()
@@ -1074,6 +1369,25 @@ class BrainState(context: Context) {
             root.put("breakerFirstLogMs", breakerFirstLogMs)
             root.put("breakerRepeatCount", breakerRepeatCount)
             root.put("breakerMaxPct", breakerMaxPct)
+            root.put("segmentStartMs", segmentStartMs)
+            root.put("ordersSent", ordersSent)
+            root.put("ordersFilled", ordersFilled)
+            root.put("ordersRejected", ordersRejected)
+            root.put("orderSeq", orderSeq)
+            val ordArr = JSONArray()
+            for (order in orders) {
+                val obj = JSONObject()
+                obj.put("id", order.id); obj.put("symbol", order.symbol)
+                obj.put("side", order.side); obj.put("status", order.status)
+                obj.put("requestedNotional", order.requestedNotional)
+                obj.put("filledNotional", order.filledNotional)
+                obj.put("refPrice", order.refPrice); obj.put("execPrice", order.execPrice)
+                obj.put("spreadBp", order.spreadBp); obj.put("slipBp", order.slipBp)
+                obj.put("fee", order.fee); obj.put("sentMs", order.sentMs)
+                obj.put("filledMs", order.filledMs); obj.put("note", order.note)
+                ordArr.put(obj)
+            }
+            root.put("orders", ordArr)
             val expArr = JSONArray()
             for (entry in experiments) {
                 val obj = JSONObject()
@@ -1098,6 +1412,12 @@ class BrainState(context: Context) {
                 obj.put("stopPrice", pos.stopPrice)
                 obj.put("takePrice", pos.takePrice)
                 obj.put("reason", pos.reason)
+                obj.put("segment", pos.segment); obj.put("refPrice", pos.refPrice)
+                obj.put("bid", pos.bid); obj.put("ask", pos.ask)
+                obj.put("spreadBp", pos.spreadBp); obj.put("slipBp", pos.slipBp)
+                obj.put("marginReserved", pos.marginReserved)
+                obj.put("borrowAccrued", pos.borrowAccrued)
+                obj.put("lastBorrowMs", pos.lastBorrowMs)
                 posArr.put(obj)
             }
             root.put("positions", posArr)
@@ -1114,6 +1434,13 @@ class BrainState(context: Context) {
                 obj.put("entryTime", trade.entryTime)
                 obj.put("exitTime", trade.exitTime)
                 obj.put("exitReason", trade.exitReason)
+                obj.put("segment", trade.segment)
+                obj.put("entrySpreadBp", trade.entrySpreadBp)
+                obj.put("entrySlipBp", trade.entrySlipBp)
+                obj.put("exitSpreadBp", trade.exitSpreadBp)
+                obj.put("exitSlipBp", trade.exitSlipBp)
+                obj.put("feesTotal", trade.feesTotal)
+                obj.put("borrowTotal", trade.borrowTotal)
                 closedArr.put(obj)
             }
             root.put("closed", closedArr)
@@ -1170,6 +1497,31 @@ class BrainState(context: Context) {
             breakerFirstLogMs = root.optLong("breakerFirstLogMs", 0L)
             breakerRepeatCount = root.optInt("breakerRepeatCount", 0)
             breakerMaxPct = root.optDouble("breakerMaxPct", 0.0)
+            segmentStartMs = root.optLong("segmentStartMs", 0L)
+            ordersSent = root.optInt("ordersSent", 0)
+            ordersFilled = root.optInt("ordersFilled", 0)
+            ordersRejected = root.optInt("ordersRejected", 0)
+            orderSeq = root.optLong("orderSeq", 0L)
+            val ordArr = root.optJSONArray("orders") ?: JSONArray()
+            val loadedOrders = ArrayList<OrderRecord>()
+            for (i in 0 until ordArr.length()) {
+                val obj = ordArr.getJSONObject(i)
+                loadedOrders.add(OrderRecord(
+                    id = obj.optLong("id", 0L), symbol = obj.optString("symbol", ""),
+                    side = obj.optString("side", ""), status = obj.optString("status", ""),
+                    requestedNotional = obj.optDouble("requestedNotional", 0.0),
+                    filledNotional = obj.optDouble("filledNotional", 0.0),
+                    refPrice = obj.optDouble("refPrice", 0.0),
+                    execPrice = obj.optDouble("execPrice", 0.0),
+                    spreadBp = obj.optDouble("spreadBp", 0.0),
+                    slipBp = obj.optDouble("slipBp", 0.0),
+                    fee = obj.optDouble("fee", 0.0),
+                    sentMs = obj.optLong("sentMs", 0L),
+                    filledMs = obj.optLong("filledMs", 0L),
+                    note = obj.optString("note", "")
+                ))
+            }
+            orders = loadedOrders
             val expArr = root.optJSONArray("experiments") ?: JSONArray()
             val loadedExperiments = ArrayList<ExperimentEntry>()
             for (i in 0 until expArr.length()) {
@@ -1200,7 +1552,16 @@ class BrainState(context: Context) {
                         expiryTime = obj.getLong("expiryTime"),
                         stopPrice = obj.getDouble("stopPrice"),
                         takePrice = obj.getDouble("takePrice"),
-                        reason = obj.optString("reason", "")
+                        reason = obj.optString("reason", ""),
+                        segment = obj.optString("segment", "قبل v2.3"),
+                        refPrice = obj.optDouble("refPrice", 0.0),
+                        bid = obj.optDouble("bid", 0.0),
+                        ask = obj.optDouble("ask", 0.0),
+                        spreadBp = obj.optDouble("spreadBp", 0.0),
+                        slipBp = obj.optDouble("slipBp", 0.0),
+                        marginReserved = obj.optDouble("marginReserved", 0.0),
+                        borrowAccrued = obj.optDouble("borrowAccrued", 0.0),
+                        lastBorrowMs = obj.optLong("lastBorrowMs", 0L)
                     )
                 )
             }
@@ -1220,7 +1581,14 @@ class BrainState(context: Context) {
                         netPnl = obj.getDouble("netPnl"),
                         entryTime = obj.getLong("entryTime"),
                         exitTime = obj.getLong("exitTime"),
-                        exitReason = obj.optString("exitReason", "")
+                        exitReason = obj.optString("exitReason", ""),
+                        segment = obj.optString("segment", "قبل v2.3"),
+                        entrySpreadBp = obj.optDouble("entrySpreadBp", 0.0),
+                        entrySlipBp = obj.optDouble("entrySlipBp", 0.0),
+                        exitSpreadBp = obj.optDouble("exitSpreadBp", 0.0),
+                        exitSlipBp = obj.optDouble("exitSlipBp", 0.0),
+                        feesTotal = obj.optDouble("feesTotal", 0.0),
+                        borrowTotal = obj.optDouble("borrowTotal", 0.0)
                     )
                 )
             }

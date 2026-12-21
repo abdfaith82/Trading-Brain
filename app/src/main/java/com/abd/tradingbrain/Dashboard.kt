@@ -83,7 +83,7 @@ private val McText = Color(0xFFE6F1FB)
 private val McMuted = Color(0xFF8FA8C4)
 
 private const val BOARD_W = 780f
-private const val BOARD_H = 1320f
+private const val BOARD_H = 1580f
 
 private data class AgentNode(
     val name: String,
@@ -302,6 +302,9 @@ fun MissionControl(
                 ZoomButton(text = if (reduceMotion) "حركة: مخففة" else "حركة: كاملة") {
                     state.updateReduceMotion(!reduceMotion)
                 }
+                ZoomButton(text = if (state.lightData) "بيانات: خفيفة" else "بيانات: حية") {
+                    state.updateLightData(!state.lightData)
+                }
                 ZoomButton(text = "تحديث") { onRefresh() }
                 Button(
                     onClick = onOpenSections,
@@ -400,6 +403,7 @@ private fun BoardContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         TopBar(state = state)
+        OpsTape(state = state)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -432,6 +436,13 @@ private fun BoardContent(
         ) {
             RadarCard(state = state, angle = angle, pulseValue = pulseValue, modifier = Modifier.weight(1f))
             PositionsCard(state = state, onDetail = onDetail, modifier = Modifier.weight(1.25f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            BookCard(state = state, modifier = Modifier.weight(1f))
+            LiveCandleCard(state = state, modifier = Modifier.weight(1.25f))
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -485,7 +496,7 @@ private fun TopBar(state: BrainState) {
                 color = if (state.serviceRunning) McGreen else McAmber
             )
             Text(
-                text = "فحوص ${state.checksCount} • v2.2 • ${fmtTime(state.lastUpdate)}",
+                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.3 • ${fmtTime(state.lastUpdate)}",
                 fontSize = 17.sp,
                 fontFamily = FontFamily.Monospace,
                 color = McMuted
@@ -527,6 +538,13 @@ private fun HeroBalance(state: BrainState, sessionSec: Long, modifier: Modifier 
                 "مفتوحة: ${state.positions.size}/3 • جلسة ${mm}:${fmtNum(ss.toDouble(), 0).padStart(2, '0')}",
             fontSize = 18.sp,
             color = McMuted
+        )
+        Text(
+            text = "متاح ${fmtMoney(state.cashAvailable())} • هامش محجوز ${fmtMoney(state.marginReserved())}" +
+                if (state.tickSource.isNotEmpty()) " • أسعار حية: ${state.tickSource}" else "",
+            fontSize = 17.sp,
+            fontFamily = FontFamily.Monospace,
+            color = McCyan
         )
         if (state.killSwitch) {
             Text(text = "⛔ إيقاف فوري مفعّل", fontSize = 19.sp, color = McRed, fontWeight = FontWeight.Bold)
@@ -593,7 +611,7 @@ private fun EquitySpark(points: List<Double>) {
 private fun hourChangePct(state: BrainState, symbol: String): Double? {
     val list = state.candles[symbol] ?: return null
     if (list.size < 2) return null
-    val price = list.last().close
+    val price = state.ticks[symbol]?.mid ?: list.last().close
     val ago = list[max(0, list.size - 61)].close
     if (ago <= 0.0) return null
     return (price / ago - 1.0) * 100.0
@@ -636,7 +654,20 @@ private fun SpectrumCard(state: BrainState) {
                             .clip(RoundedCornerShape(4.dp))
                             .background(if (value >= 0.0) McGreen else McRed)
                     )
-                    Text(text = sym, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = McText)
+                    val tick = state.ticks[sym]
+                    val prev = state.prevTickMid[sym]
+                    val flashColor = when {
+                        tick == null || prev == null || tick.mid == prev -> McText
+                        tick.mid > prev -> McGreen
+                        else -> McRed
+                    }
+                    Text(text = sym, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = flashColor)
+                    Text(
+                        text = tick?.let { fmtPrice(it.mid) } ?: "—",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = flashColor
+                    )
                 }
             }
         }
@@ -650,9 +681,17 @@ private fun MomentumCard(state: BrainState) {
             Text(text = "بانتظار شموع 15 دقيقة…", fontSize = 17.sp, color = McMuted)
             return@McCardBox
         }
-        val maxAbs = max(0.3, state.trendSignals.maxOf { abs(it.rocPct) })
+        fun liveRoc(sig: TrendSignal): Double {
+            val tick = state.ticks[sig.symbol] ?: return sig.rocPct
+            val list = state.candles[sig.symbol] ?: return sig.rocPct
+            if (list.size < 121) return sig.rocPct
+            val ago = list[list.size - 121].close
+            return if (ago > 0.0) (tick.mid / ago - 1.0) * 100.0 else sig.rocPct
+        }
+        val maxAbs = max(0.3, state.trendSignals.maxOf { abs(liveRoc(it)) })
         for (sig in state.trendSignals) {
-            val fraction = (abs(sig.rocPct) / maxAbs).toFloat().coerceIn(0f, 1f)
+            val roc = liveRoc(sig)
+            val fraction = (abs(roc) / maxAbs).toFloat().coerceIn(0f, 1f)
             val animatedFraction by animateFloatAsState(
                 targetValue = fraction,
                 animationSpec = tween(durationMillis = 700),
@@ -683,14 +722,14 @@ private fun MomentumCard(state: BrainState) {
                             .fillMaxWidth(animatedFraction)
                             .height(14.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (sig.rocPct >= 0.0) McTeal else McRed)
+                            .background(if (roc >= 0.0) McTeal else McRed)
                     )
                 }
                 Text(
-                    text = "${if (sig.rocPct >= 0.0) "+" else ""}${fmtNum(sig.rocPct, 2)}%",
+                    text = "${if (roc >= 0.0) "+" else ""}${fmtNum(roc, 2)}%",
                     fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = if (sig.rocPct >= 0.0) McGreen else McRed,
+                    color = if (roc >= 0.0) McGreen else McRed,
                     modifier = Modifier.width(76.dp)
                 )
             }
@@ -793,13 +832,26 @@ private fun AgentWheel(
                         center.y + radius * sin(theta)
                     )
                     val node = nodes[index]
+                    val recent = System.currentTimeMillis() -
+                        (state.agentPulseMs[node.name] ?: state.agentPulseMs[node.short] ?: 0L) < 8000L
                     drawLine(
-                        color = node.color.copy(alpha = if (node.active) 0.75f else 0.30f),
+                        color = node.color.copy(alpha = if (recent) 1f else if (node.active) 0.75f else 0.30f),
                         start = center,
                         end = nodePos,
-                        strokeWidth = if (node.active) 4f else 2f,
+                        strokeWidth = if (recent) 6f else if (node.active) 4f else 2f,
                         cap = StrokeCap.Round
                     )
+                    if (recent) {
+                        val f = pulseValue
+                        drawCircle(
+                            color = Color.White,
+                            radius = 6f,
+                            center = Offset(
+                                center.x + (nodePos.x - center.x) * f,
+                                center.y + (nodePos.y - center.y) * f
+                            )
+                        )
+                    }
                 }
             }
             // المركز المتوهج: الصافي والحالة الفعليان
@@ -842,7 +894,9 @@ private fun AgentWheel(
                     val theta = (angle + index * 360f / nodes.size) * PI.toFloat() / 180f
                     val cx = wPx / 2f + radiusPx * cos(theta)
                     val cy = hPx / 2f + radiusPx * sin(theta)
-                    val nodeSize = if (node.active) 64.dp else 56.dp
+                    val recentNode = System.currentTimeMillis() -
+                        (state.agentPulseMs[node.name] ?: 0L) < 8000L
+                    val nodeSize = if (recentNode) 72.dp else if (node.active) 64.dp else 56.dp
                     val halfPx = with(density) { (nodeSize / 2).toPx() }
                     Box(
                         modifier = Modifier
@@ -1035,7 +1089,13 @@ private fun RadarCard(
             for (index in SYMBOLS.indices) {
                 val sym = SYMBOLS[index]
                 val trend = state.trendSignals.firstOrNull { it.symbol == sym }
-                val roc = abs(trend?.rocPct ?: 0.0)
+                val tick = state.ticks[sym]
+                val candleList = state.candles[sym]
+                val liveRoc = if (tick != null && candleList != null && candleList.size >= 121) {
+                    val ago = candleList[candleList.size - 121].close
+                    if (ago > 0.0) (tick.mid / ago - 1.0) * 100.0 else trend?.rocPct ?: 0.0
+                } else trend?.rocPct ?: 0.0
+                val roc = abs(liveRoc)
                 // الأقرب للمركز = زخم أقوى وأقرب لعتبة الإشارة
                 val proximity = (roc / 0.30).coerceIn(0.0, 1.0)
                 val r = maxRadius * (1.0 - 0.78 * proximity).toFloat()
@@ -1043,7 +1103,7 @@ private fun RadarCard(
                 val pos = Offset(center.x + r * cos(theta), center.y + r * sin(theta))
                 val dotColor = when {
                     trend != null && trend.direction != 0 -> McAmber
-                    (trend?.rocPct ?: 0.0) >= 0.0 -> McGreen
+                    liveRoc >= 0.0 -> McGreen
                     else -> McRed
                 }
                 drawCircle(
@@ -1111,7 +1171,7 @@ private fun PositionsCard(
             }
         } else {
             for (pos in state.positions) {
-                val price = state.latestPrice(pos.symbol) ?: pos.entryPrice
+                val price = state.exitQuote(pos.symbol, pos.direction) ?: pos.entryPrice
                 val pnl = pos.direction * (price - pos.entryPrice) * pos.qty
                 Column(
                     modifier = Modifier
@@ -1123,7 +1183,10 @@ private fun PositionsCard(
                                 "${pos.symbol} — ${pos.engine}",
                                 "السبب: ${pos.reason} دخول ${fmtPrice(pos.entryPrice)}، حالي ${fmtPrice(price)}، " +
                                     "وقف ${fmtPrice(pos.stopPrice)}، هدف ${fmtPrice(pos.takePrice)}، " +
-                                    "انتهاء زمني ${fmtTime(pos.expiryTime)}. الإغلاق اليدوي من قسم المراكز في الأقسام."
+                                    "هامش محجوز ${fmtMoney(if (pos.marginReserved > 0.0) pos.marginReserved else pos.notional)}، " +
+                                    "سبريد دخول ${fmtNum(pos.spreadBp, 1)}bp، انزلاق ${fmtNum(pos.slipBp, 1)}bp" +
+                                    if (pos.borrowAccrued > 0.0) "، اقتراض متراكم ${fmtMoney(pos.borrowAccrued)}" else "" +
+                                    "، انتهاء زمني ${fmtTime(pos.expiryTime)}. الإغلاق اليدوي من قسم المراكز في الأقسام."
                             )
                         }
                         .padding(10.dp)
@@ -1196,5 +1259,191 @@ private fun LogStrip(state: BrainState, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(vertical = 2.dp)
             )
         }
+    }
+}
+
+
+@Composable
+private fun OpsTape(state: BrainState) {
+    val kindColor = { kind: String ->
+        when (kind) {
+            "fill" -> McGreen
+            "close" -> McCyan
+            "reject", "breaker" -> McRed
+            "order" -> McAmber
+            else -> McMuted
+        }
+    }
+    McCardBox(title = "عمليات حية — Time & Sales") {
+        if (state.liveEvents.isEmpty()) {
+            Text(text = "بانتظار أول فحص/حدث… الأسعار الحية تصل كل ${if (state.lightData) 15 else 5} ثوانٍ.", fontSize = 16.sp, color = McMuted)
+        }
+        for (event in state.liveEvents.takeLast(4).reversed()) {
+            val ageSec = (System.currentTimeMillis() - event.timeMs) / 1000L
+            Text(
+                text = "${fmtTime(event.timeMs)} [${event.agent}] ${event.text}",
+                fontSize = 16.sp,
+                fontFamily = FontFamily.Monospace,
+                color = kindColor(event.kind).copy(alpha = if (ageSec < 10L) 1f else 0.65f),
+                maxLines = 1,
+                modifier = Modifier.padding(vertical = 1.dp)
+            )
+        }
+        val lastOrder = state.orders.lastOrNull()
+        if (lastOrder != null) {
+            Text(
+                text = "آخر أمر: ${lastOrder.side} ${lastOrder.symbol} ${lastOrder.status} " +
+                    "${fmtMoney(lastOrder.filledNotional)}/${fmtMoney(lastOrder.requestedNotional)} " +
+                    "@ ${fmtPrice(lastOrder.execPrice)} • تأخير ${lastOrder.filledMs - lastOrder.sentMs}ms • ${lastOrder.note}",
+                fontSize = 15.sp,
+                color = McAmber,
+                maxLines = 2
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookCard(state: BrainState, modifier: Modifier = Modifier) {
+    val focus = state.focusSymbol()
+    val tick = state.ticks[focus]
+    McCardBox(title = "دفتر أوامر — $focus", modifier = modifier) {
+        if (tick == null) {
+            Text(text = "بانتظار bid/ask حي…", fontSize = 16.sp, color = McMuted)
+            return@McCardBox
+        }
+        val ageSec = (System.currentTimeMillis() - tick.timeMs) / 1000L
+        Text(
+            text = "bid ${fmtPrice(tick.bid)} • ask ${fmtPrice(tick.ask)} • سبريد ${fmtNum(tick.spreadBp, 1)}bp • عمر ${ageSec}ث (${tick.source})",
+            fontSize = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            color = McCyan
+        )
+        val asks = if (state.depthSymbol == focus) state.depthAsks.take(5).reversed() else emptyList()
+        val bids = if (state.depthSymbol == focus) state.depthBids.take(5) else emptyList()
+        val maxQty = max(0.0001, (asks + bids).maxOfOrNull { it.qty } ?: 0.0001)
+        for (level in asks) {
+            DepthRow(level, maxQty, McRed)
+        }
+        if (asks.isEmpty() && bids.isEmpty()) {
+            Text(text = "الدفتر المصغر يصل مع أول tick…", fontSize = 15.sp, color = McMuted)
+        }
+        for (level in bids) {
+            DepthRow(level, maxQty, McGreen)
+        }
+    }
+}
+
+@Composable
+private fun DepthRow(level: DepthLevel, maxQty: Double, color: Color) {
+    val fraction = (level.qty / maxQty).toFloat().coerceIn(0.03f, 1f)
+    val animated by animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = tween(durationMillis = 500),
+        label = "depth"
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = fmtPrice(level.price),
+            fontSize = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            color = color,
+            modifier = Modifier.width(96.dp)
+        )
+        Box(
+            modifier = Modifier.weight(1f).height(12.dp)
+                .background(Color(0xFF071222), RoundedCornerShape(3.dp))
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth(animated).height(12.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(color.copy(alpha = 0.75f))
+            )
+        }
+        Text(
+            text = fmtNum(level.qty, 3),
+            fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+            color = McMuted,
+            modifier = Modifier.width(76.dp)
+        )
+    }
+}
+
+@Composable
+private fun LiveCandleCard(state: BrainState, modifier: Modifier = Modifier) {
+    val focus = state.focusSymbol()
+    val candles = state.candles[focus]?.takeLast(28) ?: emptyList()
+    val tick = state.ticks[focus]
+    val pos = state.positions.firstOrNull { it.symbol == focus }
+    McCardBox(title = "شمعة حية — $focus", modifier = modifier) {
+        if (candles.isEmpty()) {
+            Text(text = "بانتظار الشموع…", fontSize = 16.sp, color = McMuted)
+            return@McCardBox
+        }
+        Canvas(
+            modifier = Modifier.fillMaxWidth().height(190.dp)
+                .background(Color(0xFF071222), RoundedCornerShape(10.dp))
+                .padding(6.dp)
+        ) {
+            val forming = tick?.mid
+            var lo = candles.minOf { it.low }
+            var hi = candles.maxOf { it.high }
+            if (forming != null) {
+                lo = min(lo, forming)
+                hi = max(hi, forming)
+            }
+            if (pos != null) {
+                lo = min(lo, min(pos.stopPrice, pos.takePrice))
+                hi = max(hi, max(pos.stopPrice, pos.takePrice))
+            }
+            val range = max(hi - lo, hi * 0.0005)
+            fun yOf(price: Double): Float =
+                size.height - ((price - lo) / range).toFloat() * size.height
+            val slot = size.width / (candles.size + 1)
+            for (index in candles.indices) {
+                val candle = candles[index]
+                val x = slot * index + slot / 2f
+                val up = candle.close >= candle.open
+                val color = if (up) McGreen else McRed
+                drawLine(color, Offset(x, yOf(candle.high)), Offset(x, yOf(candle.low)), 2f)
+                val top = yOf(max(candle.open, candle.close))
+                val bottom = yOf(min(candle.open, candle.close))
+                drawRect(
+                    color = color,
+                    topLeft = Offset(x - slot * 0.32f, top),
+                    size = androidx.compose.ui.geometry.Size(slot * 0.64f, max(3f, bottom - top))
+                )
+            }
+            if (forming != null) {
+                val x = slot * candles.size + slot / 2f
+                val lastClose = candles.last().close
+                val color = if (forming >= lastClose) McGreen else McRed
+                drawLine(
+                    color, Offset(x, yOf(max(forming, lastClose))),
+                    Offset(x, yOf(min(forming, lastClose))), 5f, cap = StrokeCap.Round
+                )
+                drawCircle(Color.White, 5f, Offset(x, yOf(forming)))
+            }
+            if (pos != null) {
+                drawLine(McCyan, Offset(0f, yOf(pos.entryPrice)), Offset(size.width, yOf(pos.entryPrice)), 2f)
+                drawLine(McRed, Offset(0f, yOf(pos.stopPrice)), Offset(size.width, yOf(pos.stopPrice)), 2f)
+                drawLine(McGreen, Offset(0f, yOf(pos.takePrice)), Offset(size.width, yOf(pos.takePrice)), 2f)
+            }
+        }
+        Text(
+            text = if (pos != null) {
+                "دخول ${fmtPrice(pos.entryPrice)} (سماوي) • وقف ${fmtPrice(pos.stopPrice)} (أحمر) • هدف ${fmtPrice(pos.takePrice)} (أخضر)"
+            } else {
+                "آخر عمود = السعر الحي الآن ${tick?.let { fmtPrice(it.mid) } ?: "—"} مقابل إغلاق آخر شمعة."
+            },
+            fontSize = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            color = McMuted
+        )
     }
 }

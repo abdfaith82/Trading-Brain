@@ -106,6 +106,14 @@ fun TradingBrainApp() {
         }
     }
 
+    // أسعار حية bid/ask بين الدقائق: 5 ثوانٍ، أو 15 في وضع البيانات الخفيفة.
+    LaunchedEffect(state.lightData) {
+        while (true) {
+            state.refreshTicks()
+            delay(if (state.lightData) 15000L else 5000L)
+        }
+    }
+
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = AccentColor,

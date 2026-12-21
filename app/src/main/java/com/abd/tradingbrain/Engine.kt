@@ -20,6 +20,51 @@ const val FEE_RATE = 0.0005 // رسوم 0.05% لكل جهة
 const val SLIP_RATE = 0.0002 // انزلاق 0.02% لكل جهة
 const val ROUND_TRIP_COST_BP = 14.0 // (5+2) × 2 نقطة أساس
 
+// واقعية تنفيذ v2.3 (محاكاة أقرب للسوق، ليست منصة حقيقية):
+const val TAKER_FEE_RATE = 0.001 // رسم آخذ سيولة واقعي 0.10% لكل جهة
+const val BORROW_DAILY_RATE = 0.0003 // اقتراض بيع مكشوف 0.03% يوميًا من الحجم
+const val MIN_NOTIONAL = 10.0 // حد أدنى لقيمة الأمر بالدولار
+const val SEGMENT_V23 = "v2.3 واقعي"
+
+data class Tick(
+    val symbol: String,
+    val bid: Double,
+    val ask: Double,
+    val bidQty: Double,
+    val askQty: Double,
+    val timeMs: Long,
+    val source: String
+) {
+    val mid: Double get() = (bid + ask) / 2.0
+    val spreadBp: Double get() = if (mid > 0.0) (ask - bid) / mid * 10000.0 else 0.0
+}
+
+data class DepthLevel(val price: Double, val qty: Double)
+
+data class OrderRecord(
+    val id: Long,
+    val symbol: String,
+    val side: String,
+    val status: String, // مُرسل/مُنفذ/جزئي/مرفوض/منتهٍ
+    val requestedNotional: Double,
+    val filledNotional: Double,
+    val refPrice: Double,
+    val execPrice: Double,
+    val spreadBp: Double,
+    val slipBp: Double,
+    val fee: Double,
+    val sentMs: Long,
+    val filledMs: Long,
+    val note: String
+)
+
+data class LiveEvent(
+    val timeMs: Long,
+    val agent: String,
+    val text: String,
+    val kind: String // scan/reject/order/fill/close/breaker/info
+)
+
 data class Candle(
     val time: Long,
     val open: Double,
@@ -64,7 +109,16 @@ data class Position(
     val expiryTime: Long,
     val stopPrice: Double,
     val takePrice: Double,
-    val reason: String
+    val reason: String,
+    val segment: String = "قبل v2.3",
+    val refPrice: Double = 0.0,
+    val bid: Double = 0.0,
+    val ask: Double = 0.0,
+    val spreadBp: Double = 0.0,
+    val slipBp: Double = 0.0,
+    val marginReserved: Double = 0.0,
+    val borrowAccrued: Double = 0.0,
+    val lastBorrowMs: Long = 0L
 )
 
 data class ClosedTrade(
@@ -77,7 +131,14 @@ data class ClosedTrade(
     val netPnl: Double,
     val entryTime: Long,
     val exitTime: Long,
-    val exitReason: String
+    val exitReason: String,
+    val segment: String = "قبل v2.3",
+    val entrySpreadBp: Double = 0.0,
+    val entrySlipBp: Double = 0.0,
+    val exitSpreadBp: Double = 0.0,
+    val exitSlipBp: Double = 0.0,
+    val feesTotal: Double = 0.0,
+    val borrowTotal: Double = 0.0
 )
 
 data class AuditEntry(
@@ -286,6 +347,92 @@ object MarketData {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun getJson(urlText: String): String {
+        val conn = URL(urlText).openConnection() as HttpURLConnection
+        conn.connectTimeout = 6000
+        conn.readTimeout = 6000
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", "TradingBrain/2.3 (paper trading, educational)")
+        conn.setRequestProperty("Accept", "application/json")
+        try {
+            val code = conn.responseCode
+            if (code != 200) throw IllegalStateException("HTTP $code")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // bid/ask حي لكل العملات بطلب واحد من Binance Vision،
+    // واحتياطي Coinbase ticker لكل عملة عند فشل الأساسي.
+    fun fetchBookTickers(): Map<String, Tick> {
+        val now = System.currentTimeMillis()
+        try {
+            val symbolsJson = SYMBOLS.joinToString(",", "%5B", "%5D") { "%22${it}USDT%22" }
+            val body = getJson(
+                "https://data-api.binance.vision/api/v3/ticker/bookTicker?symbols=$symbolsJson"
+            )
+            val arr = JSONArray(body)
+            val out = HashMap<String, Tick>()
+            for (i in 0 until arr.length()) {
+                val row = arr.getJSONObject(i)
+                val sym = row.getString("symbol").removeSuffix("USDT")
+                out[sym] = Tick(
+                    symbol = sym,
+                    bid = row.getString("bidPrice").toDouble(),
+                    ask = row.getString("askPrice").toDouble(),
+                    bidQty = row.optString("bidQty", "0").toDoubleOrNull() ?: 0.0,
+                    askQty = row.optString("askQty", "0").toDoubleOrNull() ?: 0.0,
+                    timeMs = now,
+                    source = "Binance Vision"
+                )
+            }
+            if (out.isNotEmpty()) return out
+            throw IllegalStateException("bookTicker فارغ")
+        } catch (primary: Exception) {
+            val out = HashMap<String, Tick>()
+            for (sym in SYMBOLS) {
+                try {
+                    val body = getJson("https://api.exchange.coinbase.com/products/$sym-USD/ticker")
+                    val obj = org.json.JSONObject(body)
+                    out[sym] = Tick(
+                        symbol = sym,
+                        bid = obj.getString("bid").toDouble(),
+                        ask = obj.getString("ask").toDouble(),
+                        bidQty = 0.0,
+                        askQty = 0.0,
+                        timeMs = now,
+                        source = "Coinbase"
+                    )
+                } catch (e: Exception) {
+                    // عملة ناقصة: يبقى آخر tick محفوظًا عند المستدعي.
+                }
+            }
+            if (out.isEmpty()) throw IllegalStateException(
+                "فشل bookTicker من المصدرين (${primary.message})"
+            )
+            return out
+        }
+    }
+
+    // دفتر أوامر مصغر للعملة المركزة (أفضل 8 مستويات).
+    fun fetchDepth(symbol: String): Pair<List<DepthLevel>, List<DepthLevel>> {
+        val body = getJson(
+            "https://data-api.binance.vision/api/v3/depth?symbol=${symbol}USDT&limit=8"
+        )
+        val obj = org.json.JSONObject(body)
+        fun levels(key: String): List<DepthLevel> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            val out = ArrayList<DepthLevel>()
+            for (i in 0 until arr.length()) {
+                val row = arr.getJSONArray(i)
+                out.add(DepthLevel(row.getString(0).toDouble(), row.getString(1).toDouble()))
+            }
+            return out
+        }
+        return levels("bids") to levels("asks")
     }
 }
 
