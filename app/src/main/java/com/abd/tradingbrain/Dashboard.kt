@@ -1,9 +1,14 @@
 package com.abd.tradingbrain
 
-// لوحة قيادة واحدة «Mission Control» (v2.2، واجهة فقط).
+import android.app.Activity
+import android.widget.Toast
+
+// لوحة قيادة واحدة «Mission Control» (v2.4: إصلاح ملء الشاشة).
 // مستوحاة من لغة تخطيط فيديوهات لوحات البوتات: شاشة واحدة كثيفة حية،
 // لكن كل رقم هنا من حالة التطبيق الفعلية، وشارة «ورقي — محاكاة» دائمة،
-// ولا قصة أداء ولا وعد ربح. اللوحة أكبر من الشاشة وتُقرص بإصبعين
+// ولا قصة أداء ولا وعد ربح. اللوحة بمقاس viewport الفعلي تمامًا
+// عند 100% (v2.2 كانت 780x1580dp تُقصّ لحدود الشاشة ثم تُصغّر
+// بالتحويل مرة ثانية فظهرت صندوقًا صغيرًا فارغًا)، وتُقرص بإصبعين
 // للتكبير حتى ~4x وتُسحب للتنقل، ونقرة مزدوجة تكبير/إعادة.
 
 import androidx.activity.compose.BackHandler
@@ -23,6 +28,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,9 +90,6 @@ private val McAmber = Color(0xFFFBBF24)
 private val McText = Color(0xFFE6F1FB)
 private val McMuted = Color(0xFF8FA8C4)
 
-private const val BOARD_W = 780f
-private const val BOARD_H = 1580f
-
 private data class AgentNode(
     val name: String,
     val short: String,
@@ -100,7 +105,22 @@ fun MissionControl(
     onRefresh: () -> Unit
 ) {
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
-    BackHandler(enabled = detail != null) { detail = null }
+    var exitArmedAt by remember { mutableStateOf(0L) }
+    val ctx = LocalContext.current
+    // قاعدة الرجوع: إغلاق التفصيل أولًا، وخروج فقط من الجذر بضغطة مزدوجة.
+    BackHandler {
+        if (detail != null) {
+            detail = null
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - exitArmedAt < 2000L) {
+                (ctx as? Activity)?.finish()
+            } else {
+                exitArmedAt = now
+                Toast.makeText(ctx, "اضغط مرة أخرى للخروج", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val reduceMotion = state.reduceMotion
     val transition = rememberInfiniteTransition(label = "mc")
@@ -108,7 +128,7 @@ fun MissionControl(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24000, easing = LinearEasing),
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "spin"
@@ -117,7 +137,7 @@ fun MissionControl(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            animation = tween(durationMillis = 900, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
@@ -147,207 +167,188 @@ fun MissionControl(
         }
     }
 
-    BoxWithConstraints(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(McBg)
     ) {
-        val density = LocalDensity.current
-        val viewW = with(density) { maxWidth.toPx() }
-        val viewH = with(density) { maxHeight.toPx() }
-        val boardWPx = with(density) { BOARD_W.dp.toPx() }
-        val boardHPx = with(density) { BOARD_H.dp.toPx() }
-        val fitScale = min(viewW / boardWPx, viewH / boardHPx)
-
-        var zoom by remember { mutableStateOf(1f) }
-        var offsetX by remember { mutableStateOf(0f) }
-        var offsetY by remember { mutableStateOf(0f) }
-
-        fun clampOffsets(z: Float, ox: Float, oy: Float): Pair<Float, Float> {
-            val scale = fitScale * z
-            val scaledW = boardWPx * scale
-            val scaledH = boardHPx * scale
-            val minX = min(0f, viewW - scaledW)
-            val maxX = max(0f, viewW - scaledW)
-            val minY = min(0f, viewH - scaledH)
-            val maxY = max(0f, viewH - scaledH)
-            val cx = if (scaledW <= viewW) (viewW - scaledW) / 2f else ox.coerceIn(minX, maxX)
-            val cy = if (scaledH <= viewH) (viewH - scaledH) / 2f else oy.coerceIn(minY, maxY)
-            return Pair(cx, cy)
-        }
-
-        LaunchedEffect(fitScale) {
-            val c = clampOffsets(zoom, offsetX, offsetY)
-            offsetX = c.first
-            offsetY = c.second
-        }
-
-        val scale = fitScale * zoom
-        Box(
+        // منطقة اللوحة: viewport فعلي، واللوحة تملؤه تمامًا عند 100%.
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(fitScale) {
-                    detectTransformGestures { centroid, pan, gestureZoom, _ ->
-                        val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
-                        val ratio = newZoom / zoom
-                        val nx = centroid.x - (centroid.x - offsetX) * ratio + pan.x
-                        val ny = centroid.y - (centroid.y - offsetY) * ratio + pan.y
-                        zoom = newZoom
-                        val c = clampOffsets(newZoom, nx, ny)
-                        offsetX = c.first
-                        offsetY = c.second
-                    }
-                }
-                .pointerInput(fitScale) {
-                    detectTapGestures(
-                        onDoubleTap = { tap ->
-                            if (zoom > 1.05f) {
-                                zoom = 1f
-                                val c = clampOffsets(1f, 0f, 0f)
-                                offsetX = c.first
-                                offsetY = c.second
-                            } else {
-                                val newZoom = 2.5f
-                                val ratio = newZoom / zoom
-                                val nx = tap.x - (tap.x - offsetX) * ratio
-                                val ny = tap.y - (tap.y - offsetY) * ratio
-                                zoom = newZoom
-                                val c = clampOffsets(newZoom, nx, ny)
-                                offsetX = c.first
-                                offsetY = c.second
-                            }
-                        }
-                    )
-                }
+                .weight(1f)
+                .fillMaxWidth()
         ) {
+            val density = LocalDensity.current
+            val viewW = with(density) { maxWidth.toPx() }
+            val viewH = with(density) { maxHeight.toPx() }
+
+            var zoom by remember { mutableStateOf(1f) }
+            var offsetX by remember { mutableStateOf(0f) }
+            var offsetY by remember { mutableStateOf(0f) }
+
+            fun clampOffsets(z: Float, ox: Float, oy: Float): Pair<Float, Float> {
+                val minX = viewW - viewW * z
+                val minY = viewH - viewH * z
+                return Pair(ox.coerceIn(minX, 0f), oy.coerceIn(minY, 0f))
+            }
+
+            fun zoomAround(newZoomRaw: Float, cx: Float, cy: Float) {
+                val newZoom = newZoomRaw.coerceIn(1f, 4f)
+                val ratio = newZoom / zoom
+                val nx = cx - (cx - offsetX) * ratio
+                val ny = cy - (cy - offsetY) * ratio
+                zoom = newZoom
+                val c = clampOffsets(newZoom, nx, ny)
+                offsetX = c.first
+                offsetY = c.second
+            }
+
             Box(
                 modifier = Modifier
-                    .width(BOARD_W.dp)
-                    .height(BOARD_H.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-                    }
-                    .background(McBg)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
                     .border(
                         width = 2.dp,
                         color = McCyan.copy(alpha = 0.25f + 0.65f * flashAlpha),
-                        shape = RoundedCornerShape(18.dp)
+                        shape = RoundedCornerShape(10.dp)
                     )
-                    .padding(14.dp)
+                    .pointerInput(viewW, viewH) {
+                        detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                            val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                            val ratio = newZoom / zoom
+                            val nx = centroid.x - (centroid.x - offsetX) * ratio + pan.x
+                            val ny = centroid.y - (centroid.y - offsetY) * ratio + pan.y
+                            zoom = newZoom
+                            val c = clampOffsets(newZoom, nx, ny)
+                            offsetX = c.first
+                            offsetY = c.second
+                        }
+                    }
+                    .pointerInput(viewW, viewH) {
+                        detectTapGestures(
+                            onDoubleTap = { tap ->
+                                if (zoom > 1.05f) {
+                                    zoom = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    zoomAround(2.5f, tap.x, tap.y)
+                                }
+                            }
+                        )
+                    }
             ) {
-                BoardContent(
-                    state = state,
-                    angle = angle,
-                    pulseValue = pulseValue,
-                    sessionSec = sessionSec,
-                    onDetail = { title, body -> detail = Pair(title, body) }
-                )
-            }
-        }
-
-        // أزرار تحكم ظاهرة خارج اللوحة المتحولة: تكبير/تصغير/إعادة/أقسام/حركة
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(10.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "تكبير ${fmtNum(zoom.toDouble() * 100.0, 0)}%",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = McCyan,
-                modifier = Modifier
-                    .background(McCard.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ZoomButton(text = "+") {
-                    val nz = (zoom * 1.4f).coerceIn(1f, 4f)
-                    val ratio = nz / zoom
-                    val cx = viewW / 2f
-                    val cy = viewH / 2f
-                    val nx = cx - (cx - offsetX) * ratio
-                    val ny = cy - (cy - offsetY) * ratio
-                    zoom = nz
-                    val c = clampOffsets(nz, nx, ny)
-                    offsetX = c.first
-                    offsetY = c.second
-                }
-                ZoomButton(text = "−") {
-                    val nz = (zoom / 1.4f).coerceIn(1f, 4f)
-                    val ratio = nz / zoom
-                    val cx = viewW / 2f
-                    val cy = viewH / 2f
-                    val nx = cx - (cx - offsetX) * ratio
-                    val ny = cy - (cy - offsetY) * ratio
-                    zoom = nz
-                    val c = clampOffsets(nz, nx, ny)
-                    offsetX = c.first
-                    offsetY = c.second
-                }
-                ZoomButton(text = "إعادة") {
-                    zoom = 1f
-                    val c = clampOffsets(1f, 0f, 0f)
-                    offsetX = c.first
-                    offsetY = c.second
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ZoomButton(text = if (reduceMotion) "حركة: مخففة" else "حركة: كاملة") {
-                    state.updateReduceMotion(!reduceMotion)
-                }
-                ZoomButton(text = if (state.lightData) "بيانات: خفيفة" else "بيانات: حية") {
-                    state.updateLightData(!state.lightData)
-                }
-                ZoomButton(text = "تحديث") { onRefresh() }
-                Button(
-                    onClick = onOpenSections,
-                    colors = ButtonDefaults.buttonColors(containerColor = McTeal)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = offsetX
+                            translationY = offsetY
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                        }
+                        .background(McBg)
                 ) {
-                    Text(text = "الأقسام والإعدادات", color = Color(0xFF04211C), fontWeight = FontWeight.Bold)
+                    BoardContent(
+                        state = state,
+                        angle = angle,
+                        pulseValue = pulseValue,
+                        sessionSec = sessionSec,
+                        onDetail = { title, body -> detail = Pair(title, body) }
+                    )
                 }
             }
-            Text(
-                text = "اقرص بإصبعين للتكبير، اسحب للتنقل، نقرة مزدوجة تكبير/إعادة، المس عقدة للتفصيل",
-                fontSize = 11.sp,
-                color = McMuted,
-                modifier = Modifier
-                    .background(McCard.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
 
-        val currentDetail = detail
-        if (currentDetail != null) {
-            Column(
+            // أزرار التكبير فوق اللوحة دون حجب محتواها عند 100%
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp)
-                    .background(McCardAlt, RoundedCornerShape(16.dp))
-                    .border(1.dp, McCyan, RoundedCornerShape(16.dp))
-                    .padding(16.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = currentDetail.first,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = McCyan
+                    text = "${fmtNum(zoom.toDouble() * 100.0, 0)}%",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = McCyan,
+                    modifier = Modifier
+                        .background(McCard.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(text = currentDetail.second, fontSize = 15.sp, color = McText)
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(onClick = { detail = null }) {
-                    Text(text = "إغلاق")
+                ZoomButton(text = "+") { zoomAround(zoom * 1.4f, viewW / 2f, viewH / 2f) }
+                ZoomButton(text = "−") { zoomAround(zoom / 1.4f, viewW / 2f, viewH / 2f) }
+                ZoomButton(text = "إعادة") {
+                    zoom = 1f
+                    offsetX = 0f
+                    offsetY = 0f
+                }
+            }
+
+            val currentDetail = detail
+            if (currentDetail != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(10.dp)
+                        .background(McCardAlt, RoundedCornerShape(16.dp))
+                        .border(1.dp, McCyan, RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = currentDetail.first,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = McCyan
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(text = currentDetail.second, fontSize = 14.sp, color = McText)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(onClick = { detail = null }) {
+                        Text(text = "إغلاق")
+                    }
                 }
             }
         }
+
+        // شريط تحكم مدمج أسفل اللوحة
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ZoomButton(text = if (reduceMotion) "حركة: مخففة" else "حركة: كاملة") {
+                state.updateReduceMotion(!reduceMotion)
+            }
+            ZoomButton(text = if (state.lightData) "بيانات: خفيفة" else "بيانات: حية") {
+                state.updateLightData(!state.lightData)
+            }
+            ZoomButton(text = "تحديث") { onRefresh() }
+            Button(
+                onClick = onOpenSections,
+                colors = ButtonDefaults.buttonColors(containerColor = McTeal),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+            ) {
+                Text(
+                    text = "الأقسام والإعدادات",
+                    color = Color(0xFF04211C),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+        }
+        Text(
+            text = "اقرص بإصبعين للتكبير، اسحب للتنقل، نقرة مزدوجة تكبير/إعادة، المس عقدة للتفصيل",
+            fontSize = 10.sp,
+            color = McMuted,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
     }
 }
 
@@ -355,12 +356,13 @@ fun MissionControl(
 private fun ZoomButton(text: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
+        modifier = Modifier.height(38.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = McCard.copy(alpha = 0.92f),
             contentColor = McText
         )
     ) {
-        Text(text = text, fontWeight = FontWeight.Bold)
+        Text(text = text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }
 
@@ -369,23 +371,23 @@ private fun McCardBox(
     title: String,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit
+    content: @Composable ColumnScope.() -> Unit
 ) {
     var mod = modifier
         .background(McCard, RoundedCornerShape(14.dp))
         .border(1.dp, McBorder, RoundedCornerShape(14.dp))
-        .padding(12.dp)
+        .padding(7.dp)
     if (onClick != null) {
         mod = mod.clickable { onClick() }
     }
     Column(modifier = mod) {
         Text(
             text = title,
-            fontSize = 21.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             color = McCyan
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         content()
     }
 }
@@ -398,106 +400,129 @@ private fun BoardContent(
     sessionSec: Long,
     onDetail: (String, String) -> Unit
 ) {
+    // تخطيط متجاوب بأوزان: مجموع الأقسام = ارتفاع viewport بالضبط،
+    // فكل بطاقة داخل الحدود عند 100% بلا فراغ وبلا قصّ.
     Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        TopBar(state = state)
-        OpsTape(state = state)
+        TopBar(state = state, pulseValue = pulseValue, modifier = Modifier.weight(0.08f))
+        OpsTape(state = state, modifier = Modifier.weight(0.09f))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(0.18f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            HeroBalance(state = state, sessionSec = sessionSec, modifier = Modifier.weight(1.25f))
+            HeroBalance(
+                state = state, sessionSec = sessionSec,
+                modifier = Modifier.weight(1.15f).fillMaxHeight()
+            )
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SpectrumCard(state = state)
-                MomentumCard(state = state)
+                SpectrumCard(state = state, modifier = Modifier.weight(1f).fillMaxWidth())
+                MomentumCard(state = state, modifier = Modifier.weight(1.15f).fillMaxWidth())
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(0.28f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AgentWheel(
                 state = state,
                 angle = angle,
                 pulseValue = pulseValue,
                 onDetail = onDetail,
-                modifier = Modifier.weight(1.15f)
+                modifier = Modifier.weight(1.1f).fillMaxHeight()
             )
-            ChecksCard(state = state, modifier = Modifier.weight(1f))
+            ChecksCard(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(0.15f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            RadarCard(state = state, angle = angle, pulseValue = pulseValue, modifier = Modifier.weight(1f))
-            PositionsCard(state = state, onDetail = onDetail, modifier = Modifier.weight(1.25f))
+            RadarCard(
+                state = state, angle = angle, pulseValue = pulseValue,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            PositionsCard(
+                state = state, onDetail = onDetail,
+                modifier = Modifier.weight(1.2f).fillMaxHeight()
+            )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(0.115f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            BookCard(state = state, modifier = Modifier.weight(1f))
-            LiveCandleCard(state = state, modifier = Modifier.weight(1.25f))
+            BookCard(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
+            LiveCandleCard(state = state, modifier = Modifier.weight(1.2f).fillMaxHeight())
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(0.105f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            ConfidenceMini(state = state, modifier = Modifier.weight(1f))
-            LogStrip(state = state, modifier = Modifier.weight(1.25f))
+            ConfidenceMini(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
+            LogStrip(state = state, modifier = Modifier.weight(1.2f).fillMaxHeight())
         }
     }
 }
 
 @Composable
-private fun TopBar(state: BrainState) {
+private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(McCard, RoundedCornerShape(14.dp))
-            .border(1.dp, McBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(McCard, RoundedCornerShape(12.dp))
+            .border(1.dp, McBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column(modifier = Modifier.weight(1.4f)) {
             Text(
-                text = "عقل التداول — Mission Control",
-                fontSize = 27.sp,
+                text = "● عقل التداول — Mission Control",
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = McText
             )
             Text(
                 text = state.status,
-                fontSize = 17.sp,
+                fontSize = 10.sp,
                 color = McMuted,
-                maxLines = 2
+                maxLines = 1
             )
         }
         Text(
             text = "ورقي — محاكاة",
-            fontSize = 20.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF1A1206),
             modifier = Modifier
-                .background(McAmber, RoundedCornerShape(10.dp))
+                .background(McAmber.copy(alpha = 0.75f + 0.25f * pulseValue), RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         )
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = if (state.serviceRunning) "الخلفية: تعمل" else "الخلفية: متوقفة",
-                fontSize = 18.sp,
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 color = if (state.serviceRunning) McGreen else McAmber
             )
             Text(
-                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.3 • ${fmtTime(state.lastUpdate)}",
-                fontSize = 17.sp,
+                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.4 • ${fmtTime(state.lastUpdate)}",
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 color = McMuted
             )
@@ -521,7 +546,7 @@ private fun HeroBalance(state: BrainState, sessionSec: Long, modifier: Modifier 
     McCardBox(title = "الرصيد الورقي", modifier = modifier) {
         Text(
             text = fmtMoney(animated.toDouble()),
-            fontSize = 52.sp,
+            fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
             color = if (net >= 0.0) McGreen else McRed
@@ -529,38 +554,38 @@ private fun HeroBalance(state: BrainState, sessionSec: Long, modifier: Modifier 
         Text(
             text = "من 1000$ • صافي ${if (net >= 0.0) "+" else ""}${fmtMoney(net)} • " +
                 "غير محقق ${fmtMoney(state.unrealized())}",
-            fontSize = 19.sp,
+            fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             color = McText
         )
         Text(
             text = "مغلقة: ${state.closed.size} (فوز $wins / خسارة $losses) • " +
                 "مفتوحة: ${state.positions.size}/3 • جلسة ${mm}:${fmtNum(ss.toDouble(), 0).padStart(2, '0')}",
-            fontSize = 18.sp,
+            fontSize = 11.sp,
             color = McMuted
         )
         Text(
             text = "متاح ${fmtMoney(state.cashAvailable())} • هامش محجوز ${fmtMoney(state.marginReserved())}" +
                 if (state.tickSource.isNotEmpty()) " • أسعار حية: ${state.tickSource}" else "",
-            fontSize = 17.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             color = McCyan
         )
         if (state.killSwitch) {
-            Text(text = "⛔ إيقاف فوري مفعّل", fontSize = 19.sp, color = McRed, fontWeight = FontWeight.Bold)
+            Text(text = "⛔ إيقاف فوري مفعّل", fontSize = 11.sp, color = McRed, fontWeight = FontWeight.Bold)
         }
         if (state.dailyHalted) {
-            Text(text = "⛔ حد الخسارة اليومي 2% أوقف التداول اليوم", fontSize = 19.sp, color = McAmber, fontWeight = FontWeight.Bold)
+            Text(text = "⛔ حد الخسارة اليومي 2% أوقف التداول اليوم", fontSize = 11.sp, color = McAmber, fontWeight = FontWeight.Bold)
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         EquitySpark(points = state.equityHistory)
     }
 }
 
 @Composable
-private fun EquitySpark(points: List<Double>) {
+private fun ColumnScope.EquitySpark(points: List<Double>) {
     if (points.size < 2) {
-        Text(text = "منحنى الرصيد يتجمع مع التحديثات…", fontSize = 17.sp, color = McMuted)
+        Text(text = "منحنى الرصيد يتجمع مع التحديثات…", fontSize = 10.sp, color = McMuted)
         return
     }
     val minValue = points.minOrNull() ?: 1000.0
@@ -571,7 +596,7 @@ private fun EquitySpark(points: List<Double>) {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(110.dp)
+            .weight(1f)
             .background(Color(0xFF071222), RoundedCornerShape(10.dp))
             .padding(8.dp)
     ) {
@@ -602,7 +627,7 @@ private fun EquitySpark(points: List<Double>) {
     }
     Text(
         text = "أدنى ${fmtMoney(minValue)} • أعلى ${fmtMoney(maxValue)}",
-        fontSize = 16.sp,
+        fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
         color = McMuted
     )
@@ -618,14 +643,14 @@ private fun hourChangePct(state: BrainState, symbol: String): Double? {
 }
 
 @Composable
-private fun SpectrumCard(state: BrainState) {
-    McCardBox(title = "Spectrum — تغير ساعة") {
+private fun SpectrumCard(state: BrainState, modifier: Modifier = Modifier) {
+    McCardBox(title = "Spectrum — تغير ساعة", modifier = modifier) {
         val values = SYMBOLS.map { sym -> sym to (hourChangePct(state, sym) ?: 0.0) }
         val maxAbs = max(0.2, values.maxOf { abs(it.second) })
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(96.dp),
+                .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.Bottom
         ) {
@@ -643,14 +668,14 @@ private fun SpectrumCard(state: BrainState) {
                 ) {
                     Text(
                         text = "${if (value >= 0.0) "+" else ""}${fmtNum(value, 1)}",
-                        fontSize = 14.sp,
+                        fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
                         color = if (value >= 0.0) McGreen else McRed
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height((64f * animatedFraction).dp)
+                            .height((22f * animatedFraction).dp)
                             .clip(RoundedCornerShape(4.dp))
                             .background(if (value >= 0.0) McGreen else McRed)
                     )
@@ -661,7 +686,7 @@ private fun SpectrumCard(state: BrainState) {
                         tick.mid > prev -> McGreen
                         else -> McRed
                     }
-                    Text(text = sym, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = flashColor)
+                    Text(text = sym, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = flashColor)
                     Text(
                         text = tick?.let { fmtPrice(it.mid) } ?: "—",
                         fontSize = 12.sp,
@@ -675,10 +700,10 @@ private fun SpectrumCard(state: BrainState) {
 }
 
 @Composable
-private fun MomentumCard(state: BrainState) {
-    McCardBox(title = "Momentum — زخم ساعتين") {
+private fun MomentumCard(state: BrainState, modifier: Modifier = Modifier) {
+    McCardBox(title = "Momentum — زخم ساعتين", modifier = modifier) {
         if (state.trendSignals.isEmpty()) {
-            Text(text = "بانتظار شموع 15 دقيقة…", fontSize = 17.sp, color = McMuted)
+            Text(text = "بانتظار شموع 15 دقيقة…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
         }
         fun liveRoc(sig: TrendSignal): Double {
@@ -689,7 +714,7 @@ private fun MomentumCard(state: BrainState) {
             return if (ago > 0.0) (tick.mid / ago - 1.0) * 100.0 else sig.rocPct
         }
         val maxAbs = max(0.3, state.trendSignals.maxOf { abs(liveRoc(it)) })
-        for (sig in state.trendSignals) {
+        for (sig in state.trendSignals.sortedByDescending { abs(liveRoc(it)) }.take(5)) {
             val roc = liveRoc(sig)
             val fraction = (abs(roc) / maxAbs).toFloat().coerceIn(0f, 1f)
             val animatedFraction by animateFloatAsState(
@@ -706,31 +731,31 @@ private fun MomentumCard(state: BrainState) {
             ) {
                 Text(
                     text = sig.symbol,
-                    fontSize = 16.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = McText,
-                    modifier = Modifier.width(52.dp)
+                    modifier = Modifier.width(34.dp)
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(14.dp)
+                        .height(9.dp)
                         .background(Color(0xFF071222), RoundedCornerShape(4.dp))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(animatedFraction)
-                            .height(14.dp)
+                            .height(9.dp)
                             .clip(RoundedCornerShape(4.dp))
                             .background(if (roc >= 0.0) McTeal else McRed)
                     )
                 }
                 Text(
                     text = "${if (roc >= 0.0) "+" else ""}${fmtNum(roc, 2)}%",
-                    fontSize = 15.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     color = if (roc >= 0.0) McGreen else McRed,
-                    modifier = Modifier.width(76.dp)
+                    modifier = Modifier.width(50.dp)
                 )
             }
         }
@@ -814,7 +839,7 @@ private fun AgentWheel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(340.dp)
+                .weight(1f)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -858,7 +883,7 @@ private fun AgentWheel(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(118.dp)
+                    .size(68.dp)
                     .clip(CircleShape)
                     .background(McCardAlt)
                     .border(2.dp, if (net >= 0.0) McGreen else McRed, CircleShape)
@@ -876,19 +901,19 @@ private fun AgentWheel(
             ) {
                 Text(
                     text = "${if (net >= 0.0) "+" else ""}${fmtMoney(net)}",
-                    fontSize = 21.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     color = if (net >= 0.0) McGreen else McRed
                 )
-                Text(text = "صافي ورقي", fontSize = 14.sp, color = McMuted)
+                Text(text = "صافي ورقي", fontSize = 9.sp, color = McMuted)
             }
             // العقد القابلة للمس فوق الرسم
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val density = LocalDensity.current
                 val wPx = with(density) { maxWidth.toPx() }
                 val hPx = with(density) { maxHeight.toPx() }
-                val radiusPx = min(wPx, hPx) / 2f - with(density) { 52.dp.toPx() }
+                val radiusPx = min(wPx, hPx) / 2f - with(density) { 26.dp.toPx() }
                 for (index in nodes.indices) {
                     val node = nodes[index]
                     val theta = (angle + index * 360f / nodes.size) * PI.toFloat() / 180f
@@ -896,7 +921,7 @@ private fun AgentWheel(
                     val cy = hPx / 2f + radiusPx * sin(theta)
                     val recentNode = System.currentTimeMillis() -
                         (state.agentPulseMs[node.name] ?: 0L) < 8000L
-                    val nodeSize = if (recentNode) 72.dp else if (node.active) 64.dp else 56.dp
+                    val nodeSize = if (recentNode) 46.dp else if (node.active) 42.dp else 38.dp
                     val halfPx = with(density) { (nodeSize / 2).toPx() }
                     Box(
                         modifier = Modifier
@@ -914,7 +939,7 @@ private fun AgentWheel(
                     ) {
                         Text(
                             text = node.short,
-                            fontSize = 16.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = node.color
                         )
@@ -924,7 +949,7 @@ private fun AgentWheel(
         }
         Text(
             text = state.pipelineSummary,
-            fontSize = 16.sp,
+            fontSize = 10.sp,
             color = McMuted,
             maxLines = 2
         )
@@ -996,20 +1021,20 @@ private fun ChecksCard(state: BrainState, modifier: Modifier = Modifier) {
             ) {
                 Text(
                     text = if (row.ok) "✓" else "✕",
-                    fontSize = 20.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (row.ok) McGreen else McRed,
-                    modifier = Modifier.width(26.dp)
+                    modifier = Modifier.width(16.dp)
                 )
                 Text(
                     text = row.name,
-                    fontSize = 17.sp,
+                    fontSize = 10.sp,
                     color = McText,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = row.value,
-                    fontSize = 16.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     color = McMuted
                 )
@@ -1023,13 +1048,13 @@ private fun ChecksCard(state: BrainState, modifier: Modifier = Modifier) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(4.dp)
                     .background(Color(0xFF071222), RoundedCornerShape(3.dp))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(animatedFraction)
-                        .height(6.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(3.dp))
                         .background(if (row.ok) McGreen else McRed)
                 )
@@ -1037,7 +1062,7 @@ private fun ChecksCard(state: BrainState, modifier: Modifier = Modifier) {
         }
         Text(
             text = "فحصا الارتباط والحافة من Lead-Lag الظل للشرح فقط، لا يفتحان صفقات.",
-            fontSize = 14.sp,
+            fontSize = 9.sp,
             color = McMuted
         )
     }
@@ -1054,7 +1079,7 @@ private fun RadarCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
+                .weight(1f)
                 .background(Color(0xFF071222), RoundedCornerShape(10.dp))
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)
@@ -1082,7 +1107,7 @@ private fun RadarCard(
             }
             val paint = android.graphics.Paint().apply {
                 color = android.graphics.Color.rgb(230, 241, 251)
-                textSize = 30f
+                textSize = 22f
                 isAntiAlias = true
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
@@ -1117,7 +1142,7 @@ private fun RadarCard(
         }
         Text(
             text = "النقطة الأقرب للمركز = زخم ساعتين أقرب لعتبة 0.30% فأعلى. أصفر = مرشح اتجاه الآن.",
-            fontSize = 14.sp,
+            fontSize = 9.sp,
             color = McMuted
         )
     }
@@ -1133,12 +1158,12 @@ private fun PositionsCard(
         if (state.positions.isEmpty()) {
             Text(
                 text = "لا مراكز مفتوحة الآن. آخر المغلقة:",
-                fontSize = 17.sp,
+                fontSize = 10.sp,
                 color = McMuted
             )
             val recent = state.closed.takeLast(3).reversed()
             if (recent.isEmpty()) {
-                Text(text = "لا صفقات مغلقة بعد.", fontSize = 17.sp, color = McMuted)
+                Text(text = "لا صفقات مغلقة بعد.", fontSize = 10.sp, color = McMuted)
             }
             for (trade in recent) {
                 Row(
@@ -1156,14 +1181,14 @@ private fun PositionsCard(
                 ) {
                     Text(
                         text = "${if (trade.direction > 0) "شراء" else "بيع"} ${trade.symbol}",
-                        fontSize = 17.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = McText,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "${if (trade.netPnl >= 0.0) "+" else ""}${fmtMoney(trade.netPnl)}",
-                        fontSize = 17.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         color = if (trade.netPnl >= 0.0) McGreen else McRed
                     )
@@ -1194,14 +1219,14 @@ private fun PositionsCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "${if (pos.direction > 0) "شراء" else "بيع ورقي"} ${pos.symbol}",
-                            fontSize = 18.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = McText,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = "${if (pnl >= 0.0) "+" else ""}${fmtMoney(pnl)}",
-                            fontSize = 18.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             color = if (pnl >= 0.0) McGreen else McRed
@@ -1209,7 +1234,7 @@ private fun PositionsCard(
                     }
                     Text(
                         text = "دخول ${fmtPrice(pos.entryPrice)} • حالي ${fmtPrice(price)} • حجم ${fmtMoney(pos.notional)}",
-                        fontSize = 15.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         color = McMuted
                     )
@@ -1224,22 +1249,16 @@ private fun ConfidenceMini(state: BrainState, modifier: Modifier = Modifier) {
     McCardBox(title = "بطاقة الثقة — الحكم", modifier = modifier) {
         for (card in state.confidenceCards()) {
             Text(
-                text = "${card.engine}: ${card.trades} صفقة • فوز ${fmtNum(card.winRatePct, 1)}% " +
-                    "[${fmtNum(card.winLowPct, 1)}، ${fmtNum(card.winHighPct, 1)}]",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = McText
-            )
-            Text(
-                text = "عائد متوقع ${fmtMoney(card.expectancy)} [${fmtMoney(card.expLow)}، ${fmtMoney(card.expHigh)}]",
-                fontSize = 15.sp,
+                text = "${card.engine}: ${card.trades} صفقة • فوز ${fmtNum(card.winRatePct, 0)}% • " +
+                    "متوقع ${fmtMoney(card.expectancy)} [${fmtMoney(card.expLow)}، ${fmtMoney(card.expHigh)}]",
+                fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
-                color = McMuted
+                color = McText,
+                maxLines = 1
             )
-            Text(text = card.verdict, fontSize = 15.sp, color = McAmber)
-            Spacer(modifier = Modifier.height(6.dp))
+            Text(text = card.verdict, fontSize = 9.sp, color = McAmber, maxLines = 1)
         }
-        Text(text = "Kelly صفر ما دامت فترة الحافة تشمل الصفر.", fontSize = 14.sp, color = McMuted)
+        Text(text = "Kelly صفر ما دامت فترة الحافة تشمل الصفر.", fontSize = 9.sp, color = McMuted, maxLines = 1)
     }
 }
 
@@ -1247,16 +1266,16 @@ private fun ConfidenceMini(state: BrainState, modifier: Modifier = Modifier) {
 private fun LogStrip(state: BrainState, modifier: Modifier = Modifier) {
     McCardBox(title = "سجل القرارات — آخر ما حدث", modifier = modifier) {
         if (state.audit.isEmpty()) {
-            Text(text = "بانتظار أول قرار…", fontSize = 16.sp, color = McMuted)
+            Text(text = "بانتظار أول قرار…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
         }
-        for (entry in state.audit.takeLast(6).reversed()) {
+        for (entry in state.audit.takeLast(3).reversed()) {
             Text(
                 text = "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}",
-                fontSize = 15.sp,
+                fontSize = 10.sp,
                 color = McMuted,
-                maxLines = 2,
-                modifier = Modifier.padding(vertical = 2.dp)
+                maxLines = 1,
+                modifier = Modifier.padding(vertical = 1.dp)
             )
         }
     }
@@ -1264,7 +1283,7 @@ private fun LogStrip(state: BrainState, modifier: Modifier = Modifier) {
 
 
 @Composable
-private fun OpsTape(state: BrainState) {
+private fun OpsTape(state: BrainState, modifier: Modifier = Modifier) {
     val kindColor = { kind: String ->
         when (kind) {
             "fill" -> McGreen
@@ -1274,15 +1293,15 @@ private fun OpsTape(state: BrainState) {
             else -> McMuted
         }
     }
-    McCardBox(title = "عمليات حية — Time & Sales") {
+    McCardBox(title = "عمليات حية — Time & Sales", modifier = modifier) {
         if (state.liveEvents.isEmpty()) {
-            Text(text = "بانتظار أول فحص/حدث… الأسعار الحية تصل كل ${if (state.lightData) 15 else 5} ثوانٍ.", fontSize = 16.sp, color = McMuted)
+            Text(text = "بانتظار أول فحص/حدث… الأسعار الحية تصل كل ${if (state.lightData) 15 else 5} ثوانٍ.", fontSize = 10.sp, color = McMuted)
         }
-        for (event in state.liveEvents.takeLast(4).reversed()) {
+        for (event in state.liveEvents.takeLast(3).reversed()) {
             val ageSec = (System.currentTimeMillis() - event.timeMs) / 1000L
             Text(
                 text = "${fmtTime(event.timeMs)} [${event.agent}] ${event.text}",
-                fontSize = 16.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 color = kindColor(event.kind).copy(alpha = if (ageSec < 10L) 1f else 0.65f),
                 maxLines = 1,
@@ -1295,7 +1314,7 @@ private fun OpsTape(state: BrainState) {
                 text = "آخر أمر: ${lastOrder.side} ${lastOrder.symbol} ${lastOrder.status} " +
                     "${fmtMoney(lastOrder.filledNotional)}/${fmtMoney(lastOrder.requestedNotional)} " +
                     "@ ${fmtPrice(lastOrder.execPrice)} • تأخير ${lastOrder.filledMs - lastOrder.sentMs}ms • ${lastOrder.note}",
-                fontSize = 15.sp,
+                fontSize = 10.sp,
                 color = McAmber,
                 maxLines = 2
             )
@@ -1309,24 +1328,24 @@ private fun BookCard(state: BrainState, modifier: Modifier = Modifier) {
     val tick = state.ticks[focus]
     McCardBox(title = "دفتر أوامر — $focus", modifier = modifier) {
         if (tick == null) {
-            Text(text = "بانتظار bid/ask حي…", fontSize = 16.sp, color = McMuted)
+            Text(text = "بانتظار bid/ask حي…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
         }
         val ageSec = (System.currentTimeMillis() - tick.timeMs) / 1000L
         Text(
             text = "bid ${fmtPrice(tick.bid)} • ask ${fmtPrice(tick.ask)} • سبريد ${fmtNum(tick.spreadBp, 1)}bp • عمر ${ageSec}ث (${tick.source})",
-            fontSize = 15.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             color = McCyan
         )
-        val asks = if (state.depthSymbol == focus) state.depthAsks.take(5).reversed() else emptyList()
-        val bids = if (state.depthSymbol == focus) state.depthBids.take(5) else emptyList()
+        val asks = if (state.depthSymbol == focus) state.depthAsks.take(2).reversed() else emptyList()
+        val bids = if (state.depthSymbol == focus) state.depthBids.take(2) else emptyList()
         val maxQty = max(0.0001, (asks + bids).maxOfOrNull { it.qty } ?: 0.0001)
         for (level in asks) {
             DepthRow(level, maxQty, McRed)
         }
         if (asks.isEmpty() && bids.isEmpty()) {
-            Text(text = "الدفتر المصغر يصل مع أول tick…", fontSize = 15.sp, color = McMuted)
+            Text(text = "الدفتر المصغر يصل مع أول tick…", fontSize = 10.sp, color = McMuted)
         }
         for (level in bids) {
             DepthRow(level, maxQty, McGreen)
@@ -1349,27 +1368,27 @@ private fun DepthRow(level: DepthLevel, maxQty: Double, color: Color) {
     ) {
         Text(
             text = fmtPrice(level.price),
-            fontSize = 15.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             color = color,
-            modifier = Modifier.width(96.dp)
+            modifier = Modifier.width(62.dp)
         )
         Box(
-            modifier = Modifier.weight(1f).height(12.dp)
+            modifier = Modifier.weight(1f).height(8.dp)
                 .background(Color(0xFF071222), RoundedCornerShape(3.dp))
         ) {
             Box(
-                modifier = Modifier.fillMaxWidth(animated).height(12.dp)
+                modifier = Modifier.fillMaxWidth(animated).height(8.dp)
                     .clip(RoundedCornerShape(3.dp))
                     .background(color.copy(alpha = 0.75f))
             )
         }
         Text(
             text = fmtNum(level.qty, 3),
-            fontSize = 14.sp,
+            fontSize = 9.sp,
             fontFamily = FontFamily.Monospace,
             color = McMuted,
-            modifier = Modifier.width(76.dp)
+            modifier = Modifier.width(50.dp)
         )
     }
 }
@@ -1382,11 +1401,11 @@ private fun LiveCandleCard(state: BrainState, modifier: Modifier = Modifier) {
     val pos = state.positions.firstOrNull { it.symbol == focus }
     McCardBox(title = "شمعة حية — $focus", modifier = modifier) {
         if (candles.isEmpty()) {
-            Text(text = "بانتظار الشموع…", fontSize = 16.sp, color = McMuted)
+            Text(text = "بانتظار الشموع…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
         }
         Canvas(
-            modifier = Modifier.fillMaxWidth().height(190.dp)
+            modifier = Modifier.fillMaxWidth().weight(1f)
                 .background(Color(0xFF071222), RoundedCornerShape(10.dp))
                 .padding(6.dp)
         ) {
@@ -1441,7 +1460,7 @@ private fun LiveCandleCard(state: BrainState, modifier: Modifier = Modifier) {
             } else {
                 "آخر عمود = السعر الحي الآن ${tick?.let { fmtPrice(it.mid) } ?: "—"} مقابل إغلاق آخر شمعة."
             },
-            fontSize = 15.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             color = McMuted
         )

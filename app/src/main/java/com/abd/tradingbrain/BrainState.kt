@@ -110,6 +110,10 @@ class BrainState(context: Context) {
     private var breakerFirstLogMs: Long = 0L
     private var breakerRepeatCount: Int = 0
     private var breakerMaxPct: Double = 0.0
+    // تجميع فشل جلب البيانات (v2.4): أول فشل فورًا ثم ملخص ساعي،
+    // بدل سطر كل ~90 ثانية يفيض السجل عند انقطاع طويل.
+    private var fetchFailCount: Int = 0
+    private var fetchFailFirstMs: Long = 0L
 
     init {
         load()
@@ -194,6 +198,22 @@ class BrainState(context: Context) {
                     "بيانات حية، انزلاق متغير، رسم taker 0.10%، اقتراض للبيع المكشوف، " +
                     "هامش محجوز يظهر متاح/محجوز، وأوامر بحالات وتنفيذ جزئي. " +
                     "ما زال ورقيًا بالكامل ولا حافة مثبتة."
+            )
+            save()
+        }
+        // ترحيل v2.4 مرة واحدة: إصلاح لوحة القيادة الفارغة (ملء الشاشة
+        // الفعلي عند 100% وحركة ظاهرة) وتجميع أسطر فشل جلب البيانات.
+        // واجهة وسجل فقط — لا تغيير تداول، والبيانات لا تُمس.
+        if (!prefs.getBoolean("v24_migrated", false)) {
+            prefs.edit().putBoolean("v24_migrated", true).apply()
+            recordExperiment("ترحيل v2.4", "إصلاح ملء شاشة لوحة القيادة والحركة + تجميع فشل الجلب — لا تغيير تداول.")
+            log(
+                "مختبر v2.4",
+                "أُصلحت لوحة القيادة: كانت لوحة ثابتة 780x1580 تُقصّ لحدود " +
+                    "الشاشة ثم تُصغّر فظهرت صندوقًا صغيرًا فارغًا؛ الآن بمقاس " +
+                    "الشاشة الفعلي عند 100% وكل البطاقات والحركة ظاهرة، " +
+                    "والتكبير بالقرص فوقها. أسطر فشل جلب البيانات المتكررة " +
+                    "تُلخّص كل ساعة. لا تغيير في التداول أو العتبات."
             )
             save()
         }
@@ -475,6 +495,39 @@ class BrainState(context: Context) {
         breakerMaxPct = 0.0
     }
 
+    // فشل جلب البيانات: الأول فورًا، والتكرارات ملخص ساعي بالعدد،
+    // وعند عودة الاتصال سطر استرداد واحد بالعدد الكلي (v2.4).
+    private fun logFetchFailure() {
+        val now = System.currentTimeMillis()
+        if (fetchFailCount == 0) {
+            fetchFailFirstMs = now
+            fetchFailCount = 1
+            log("مراقب الاتصال", "فشل جلب البيانات؛ أُبقيت البيانات السابقة كما هي.")
+            return
+        }
+        fetchFailCount += 1
+        if (now - fetchFailFirstMs >= 60 * 60_000L) {
+            log(
+                "مراقب الاتصال",
+                "ملخص فشل جلب: $fetchFailCount محاولة فاشلة منذ آخر سطر؛ " +
+                    "البيانات السابقة محفوظة ولم تُمسح."
+            )
+            fetchFailCount = 0
+            fetchFailFirstMs = 0L
+        }
+    }
+
+    private fun noteFetchRecovered() {
+        if (fetchFailCount > 1) {
+            log(
+                "مراقب الاتصال",
+                "عاد الاتصال بعد $fetchFailCount محاولة جلب فاشلة؛ البيانات محدثة الآن."
+            )
+        }
+        fetchFailCount = 0
+        fetchFailFirstMs = 0L
+    }
+
     // ملخص يوم واحد من الصفقات المغلقة فيه (v2.1، عرض فقط).
     private fun daySummaryText(day: String): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -502,10 +555,11 @@ class BrainState(context: Context) {
             if (ok.isEmpty()) {
                 status = "فشل الاتصال بمصدر البيانات. البيانات السابقة محفوظة ولم تُمسح. " +
                     "تحقق من الإنترنت ثم اضغط تحديث."
-                log("مراقب الاتصال", "فشل جلب البيانات؛ أُبقيت البيانات السابقة كما هي.")
+                logFetchFailure()
                 save()
                 return
             }
+            noteFetchRecovered()
             val merged = HashMap(candles)
             for ((sym, list) in ok) {
                 if (list != null) merged[sym] = list
@@ -1087,6 +1141,8 @@ class BrainState(context: Context) {
         breakerFirstLogMs = 0L
         breakerRepeatCount = 0
         breakerMaxPct = 0.0
+        fetchFailCount = 0
+        fetchFailFirstMs = 0L
         lastEvaluatedCandleTime = 0L
         orders = emptyList()
         ordersSent = 0
@@ -1277,7 +1333,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.3 realistic paper lab")
+        root.put("app", "Trading Brain v2.4 realistic paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
@@ -1369,6 +1425,8 @@ class BrainState(context: Context) {
             root.put("breakerFirstLogMs", breakerFirstLogMs)
             root.put("breakerRepeatCount", breakerRepeatCount)
             root.put("breakerMaxPct", breakerMaxPct)
+            root.put("fetchFailCount", fetchFailCount)
+            root.put("fetchFailFirstMs", fetchFailFirstMs)
             root.put("segmentStartMs", segmentStartMs)
             root.put("ordersSent", ordersSent)
             root.put("ordersFilled", ordersFilled)
@@ -1497,6 +1555,8 @@ class BrainState(context: Context) {
             breakerFirstLogMs = root.optLong("breakerFirstLogMs", 0L)
             breakerRepeatCount = root.optInt("breakerRepeatCount", 0)
             breakerMaxPct = root.optDouble("breakerMaxPct", 0.0)
+            fetchFailCount = root.optInt("fetchFailCount", 0)
+            fetchFailFirstMs = root.optLong("fetchFailFirstMs", 0L)
             segmentStartMs = root.optLong("segmentStartMs", 0L)
             ordersSent = root.optInt("ordersSent", 0)
             ordersFilled = root.optInt("ordersFilled", 0)
