@@ -3,6 +3,7 @@ package com.abd.tradingbrain
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +40,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 import kotlin.math.max
 
 // الحلبة v2.6: مقارنة ورقية شفافة بين أربعة منافسين من نفس رأس مال
@@ -135,6 +135,7 @@ private fun ArenaSpark(points: List<Double>, color: Color, modifier: Modifier = 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
     var confirmRestart by remember { mutableStateOf(false) }
@@ -221,7 +222,7 @@ fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
             )
             Box(
                 modifier = Modifier
-                    .animateItem()
+                    .animateItemPlacement()
                     .fillMaxWidth()
                     .background(Color(0xFF16213A), RoundedCornerShape(14.dp))
                     .border(1.5.dp, color.copy(alpha = 0.75f), RoundedCornerShape(14.dp))

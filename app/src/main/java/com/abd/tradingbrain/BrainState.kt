@@ -1019,11 +1019,9 @@ class BrainState(context: Context) {
 
     fun arenaText(): String {
         val builder = StringBuilder()
-        builder.append("الحلبة Arena — أربعة منافسين ورقيين من 1000$ بنفس لحظة البدء
-")
+        builder.append("الحلبة Arena — أربعة منافسين ورقيين من 1000$ بنفس لحظة البدء\n")
         if (arenaStartMs == 0L) {
-            builder.append("لم تبدأ بعد (بانتظار أول بيانات كاملة).
-")
+            builder.append("لم تبدأ بعد (بانتظار أول بيانات كاملة).\n")
             return builder.toString()
         }
         for ((index, row) in arenaStandings().withIndex()) {
@@ -1037,8 +1035,7 @@ class BrainState(context: Context) {
                 .append(fmtNum(row.givebackPct, 2)).append("%، أقصى تراجع ")
                 .append(fmtNum(row.maxDrawdownPct, 2)).append("%، رسوم ")
                 .append(fmtMoney(row.feesPaid)).append("، الحالة ").append(row.status)
-                .append("
-")
+                .append("\n")
         }
         return builder.toString()
     }
