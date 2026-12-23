@@ -267,6 +267,20 @@ class BrainState(context: Context) {
             )
             save()
         }
+        // ترحيل v2.7 مرة واحدة: إصلاح قصّ/تداخل بيانات لوحة القيادة.
+        // واجهة فقط — لا تغيير تداول/عتبات/قواطع/حلبة، والبيانات لا تُمس.
+        if (!prefs.getBoolean("v27_migrated", false)) {
+            prefs.edit().putBoolean("v27_migrated", true).apply()
+            recordExperiment("ترحيل v2.7", "إصلاح قصّ وتداخل بطاقات لوحة القيادة — واجهة فقط، لا تغيير تداول.")
+            log(
+                "لوحة v2.7",
+                "أُصلحت البيانات المخفية والمقصوصة في لوحة القيادة: أزرار التكبير " +
+                    "والأقسام والحلبة لم تعد تطفو فوق المحتوى أو تُسحق، عجلة الوكلاء " +
+                    "عقدها حول المركز بأسماء مقروءة، وكل بطاقة محتواها كامل داخل " +
+                    "حدودها عند 100%. لا تغيير في التداول أو الحلبة."
+            )
+            save()
+        }
         settingsSnapshot = settingsText()
     }
 
@@ -1848,7 +1862,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.6 arena paper lab")
+        root.put("app", "Trading Brain v2.7 arena paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
