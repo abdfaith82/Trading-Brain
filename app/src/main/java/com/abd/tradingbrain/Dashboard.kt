@@ -103,7 +103,8 @@ fun MissionControl(
     state: BrainState,
     onOpenSections: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenLog: () -> Unit = {}
+    onOpenLog: () -> Unit = {},
+    onOpenArena: () -> Unit = {}
 ) {
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
     var exitArmedAt by remember { mutableStateOf(0L) }
@@ -331,6 +332,20 @@ fun MissionControl(
             }
             ZoomButton(text = "تحديث") { onRefresh() }
             Button(
+                onClick = onOpenArena,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+            ) {
+                Text(
+                    text = "🏟️ الحلبة",
+                    color = Color(0xFF1A1205),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+            Button(
                 onClick = onOpenSections,
                 colors = ButtonDefaults.buttonColors(containerColor = McTeal),
                 modifier = Modifier
@@ -524,7 +539,7 @@ private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Mo
                 color = if (state.serviceRunning) McGreen else McAmber
             )
             Text(
-                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.5 • ${fmtTime(state.lastUpdate)}",
+                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.6 • ${fmtTime(state.lastUpdate)}",
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 color = McMuted

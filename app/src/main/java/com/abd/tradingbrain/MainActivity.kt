@@ -89,12 +89,15 @@ fun TradingBrainApp() {
     val scope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
     var showSections by remember { mutableStateOf(false) }
+    var showArena by remember { mutableStateOf(false) }
     // شاشة سجل كاملة: (النوع، البدء من النهاية؟) — null يعني مغلقة.
     var logView by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     // قاعدة الرجوع: السجل الكامل أولًا، ثم الأقسام للوحة، والخروج
     // فقط من جذر اللوحة بضغطة مزدوجة (داخل MissionControl).
     BackHandler(enabled = logView != null) { logView = null }
-    BackHandler(enabled = showSections && logView == null) { showSections = false }
+    // الحلبة تعود لما تحتها (لوحة أو أقسام)؛ الخروج فقط من جذر اللوحة.
+    BackHandler(enabled = showArena && logView == null) { showArena = false }
+    BackHandler(enabled = showSections && logView == null && !showArena) { showSections = false }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -134,7 +137,9 @@ fun TradingBrainApp() {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(modifier = Modifier.fillMaxSize(), color = BgColor) {
                 val openLog = logView
-                if (openLog != null) {
+                if (showArena && openLog == null) {
+                    ArenaScreen(state = state, onBack = { showArena = false })
+                } else if (openLog != null) {
                     FullLogScreen(
                         state = state,
                         kind = openLog.first,
@@ -146,7 +151,8 @@ fun TradingBrainApp() {
                         state = state,
                         onOpenSections = { showSections = true },
                         onRefresh = { scope.launch { state.refresh() } },
-                        onOpenLog = { logView = Pair("audit", true) }
+                        onOpenLog = { logView = Pair("audit", true) },
+                        onOpenArena = { showArena = true }
                     )
                 } else Column(
                     modifier = Modifier
@@ -275,6 +281,28 @@ fun TradingBrainApp() {
                             }
                         }
                     )
+
+                    SectionCard(title = "🏟️ الحلبة — Arena") {
+                        Text(
+                            text = "جدول صدارة حي لأربعة منافسين ورقيين من 1000$: اتجاه 15د " +
+                                "الفعلي، Lead-Lag افتراضي داخل الحلبة فقط، سلة العملات السبع، " +
+                                "ونقد — بفترات ثقة ووسوم سلوك وحالة بقاء.",
+                            fontSize = 13.sp,
+                            color = MutedColor
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { showArena = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberColor),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "افتح الحلبة 🏟️",
+                                color = Color(0xFF1A1205),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
 
                     SectionCard(title = "منحنى الرصيد الورقي") {
                         EquityCurve(points = state.equityHistory)

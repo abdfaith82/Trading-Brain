@@ -82,6 +82,24 @@ class BrainState(context: Context) {
     var agentPulseMs by mutableStateOf<Map<String, Long>>(emptyMap())
     var lightData by mutableStateOf(false)
     var segmentStartMs by mutableStateOf(0L)
+    // الحلبة v2.6: أربعة منافسين ورقيين من 1000$ بنفس لحظة البدء.
+    // اتجاه 15د مرآة الحساب الرئيسي مُطبّعة، Lead-Lag محفظة افتراضية
+    // منفصلة داخل الحلبة فقط، سلة سبع عملات، ونقد. لا خلط عينات.
+    var arenaStartMs by mutableStateOf(0L)
+    var arenaBaseEquity by mutableStateOf(0.0)
+    var arenaBasketQty by mutableStateOf<Map<String, Double>>(emptyMap())
+    var arenaBasketFees by mutableStateOf(0.0)
+    var arenaLlBalance by mutableStateOf(1000.0)
+    var arenaLlPositions by mutableStateOf<List<ArenaPosition>>(emptyList())
+    var arenaLlClosed by mutableStateOf<List<ArenaTrade>>(emptyList())
+    var arenaLlLiquidated by mutableStateOf(false)
+    var arenaLlSignalsPassed by mutableStateOf(0)
+    var arenaLlBlocked by mutableStateOf(0)
+    var arenaEvents by mutableStateOf<List<String>>(emptyList())
+    var arenaHistTrend by mutableStateOf<List<Double>>(listOf(1000.0))
+    var arenaHistLl by mutableStateOf<List<Double>>(listOf(1000.0))
+    var arenaHistBasket by mutableStateOf<List<Double>>(listOf(1000.0))
+    var arenaHistCash by mutableStateOf<List<Double>>(listOf(1000.0))
     private var tickCount: Int = 0
     private var orderSeq: Long = 0L
 
@@ -230,6 +248,25 @@ class BrainState(context: Context) {
             )
             save()
         }
+        // ترحيل v2.6 مرة واحدة: وضع الحلبة Arena. مقارنة ورقية فقط —
+        // لا تغيير في منطق/عتبات/قواطع الحساب الرئيسي، والبيانات لا تُمس.
+        // الحلبة نفسها تبدأ عند أول بيانات حية كاملة بعد التثبيت.
+        if (!prefs.getBoolean("v26_migrated", false)) {
+            prefs.edit().putBoolean("v26_migrated", true).apply()
+            recordExperiment(
+                "ترحيل v2.6",
+                "وضع الحلبة Arena: اتجاه 15د فعلي مُطبّع + Lead-Lag افتراضي داخل " +
+                    "الحلبة فقط + سلة سبع عملات + نقد، كلهم من 1000$ — لا تغيير تداول رئيسي."
+            )
+            log(
+                "حلبة v2.6",
+                "أُضيف وضع الحلبة: جدول صدارة حي لأربعة منافسين ورقيين من 1000$ " +
+                    "بنفس البيانات — اتجاه 15د الفعلي، Lead-Lag بمحفظة افتراضية " +
+                    "داخل الحلبة فقط (لا يفتح صفقات بحسابك الرئيسي)، سلة العملات " +
+                    "السبع، ونقد. تبدأ عند أول بيانات كاملة. لا رافعة ولا وعد ربح."
+            )
+            save()
+        }
         settingsSnapshot = settingsText()
     }
 
@@ -281,6 +318,8 @@ class BrainState(context: Context) {
                 }
                 accrueBorrow()
                 checkExitsLive()
+                arenaAccrueBorrow()
+                arenaCheckExitsLive()
             }
         } catch (e: Exception) {
             // لا مسح: آخر أسعار حية تبقى مع وقتها في الواجهة.
@@ -541,6 +580,469 @@ class BrainState(context: Context) {
         fetchFailFirstMs = 0L
     }
 
+
+    // ===== الحلبة v2.6 =====
+    // تبدأ عند أول تحديث ببيانات كاملة للعملات السبع حتى يتساوى الجميع
+    // في لحظة البدء ورأس المال. تعمل داخل refresh/refreshTicks نفسيهما،
+    // أي بالخلفية مع خدمة التطبيق، وتُحفظ مع بقية الحالة.
+    private fun arenaEvent(text: String) {
+        arenaEvents = (arenaEvents + "${fmtTime(System.currentTimeMillis())} $text").takeLast(30)
+        emitLive("الحلبة", text, "info")
+    }
+
+    private fun resetArenaFields() {
+        arenaStartMs = 0L
+        arenaBaseEquity = 0.0
+        arenaBasketQty = emptyMap()
+        arenaBasketFees = 0.0
+        arenaLlBalance = 1000.0
+        arenaLlPositions = emptyList()
+        arenaLlClosed = emptyList()
+        arenaLlLiquidated = false
+        arenaLlSignalsPassed = 0
+        arenaLlBlocked = 0
+        arenaEvents = emptyList()
+        arenaHistTrend = listOf(1000.0)
+        arenaHistLl = listOf(1000.0)
+        arenaHistBasket = listOf(1000.0)
+        arenaHistCash = listOf(1000.0)
+    }
+
+    // إعادة بدء الحلبة وحدها من زرها؛ الحساب الرئيسي لا يُمس أبدًا.
+    fun restartArena() {
+        resetArenaFields()
+        recordExperiment("إعادة بدء الحلبة", "حلبة جديدة من 1000$ لكل منافس عند أول بيانات كاملة؛ الحساب الرئيسي لم يُمس.")
+        log("الحلبة", "أُعيد بدء الحلبة يدويًا؛ تبدأ من جديد عند أول بيانات كاملة، والحساب الرئيسي لم يُمس.")
+        save()
+    }
+
+    private fun arenaInitIfReady() {
+        if (arenaStartMs > 0L) return
+        val prices = HashMap<String, Double>()
+        for (sym in SYMBOLS) {
+            val price = ticks[sym]?.ask ?: candles[sym]?.lastOrNull()?.close
+            if (price == null || price <= 0.0) return
+            prices[sym] = price
+        }
+        if (equity() <= 0.0) return
+        arenaStartMs = System.currentTimeMillis()
+        arenaBaseEquity = equity()
+        val leg = 1000.0 / SYMBOLS.size
+        arenaBasketQty = prices.mapValues { (_, ask) -> leg * (1.0 - TAKER_FEE_RATE) / ask }
+        arenaBasketFees = 1000.0 * TAKER_FEE_RATE
+        arenaHistTrend = listOf(1000.0)
+        arenaHistLl = listOf(1000.0)
+        arenaHistBasket = listOf(arenaBasketEquity())
+        arenaHistCash = listOf(1000.0)
+        arenaEvent("بدأت الحلبة: أربعة منافسين من 1000$ على نفس البيانات الحية")
+        log(
+            "الحلبة",
+            "بدأت الحلبة من 1000$ لكل منافس: اتجاه 15د فعلي مُطبّع من رصيد رئيسي " +
+                "${fmtMoney(arenaBaseEquity)}، Lead-Lag افتراضي داخل الحلبة فقط، " +
+                "سلة سبع عملات متساوية عند ask مع رسم taker، ونقد."
+        )
+    }
+
+    fun arenaTrendEquity(): Double =
+        if (arenaBaseEquity > 0.0) 1000.0 * equity() / arenaBaseEquity else 1000.0
+
+    fun arenaBasketEquity(): Double {
+        if (arenaBasketQty.isEmpty()) return 1000.0
+        var sum = 0.0
+        for ((sym, qty) in arenaBasketQty) {
+            val price = exitQuote(sym, 1) ?: continue
+            sum += qty * price
+        }
+        return sum
+    }
+
+    fun arenaLlEquity(): Double {
+        var sum = arenaLlBalance
+        for (pos in arenaLlPositions) {
+            val price = exitQuote(pos.symbol, pos.direction) ?: pos.entryPrice
+            sum += pos.direction * (price - pos.entryPrice) * pos.qty
+        }
+        return sum
+    }
+
+    private fun arenaStep(newMinuteCandle: Boolean) {
+        arenaInitIfReady()
+        if (arenaStartMs == 0L) return
+        arenaAccrueBorrow()
+        arenaCheckExits()
+        if (newMinuteCandle) arenaEvaluateLlEntries()
+        if (!arenaLlLiquidated && arenaLlEquity() <= 0.0) {
+            for (pos in arenaLlPositions.toList()) {
+                val price = exitQuote(pos.symbol, pos.direction) ?: pos.entryPrice
+                arenaClosePosition(pos, price, "تصفية الحلبة")
+            }
+            arenaLlLiquidated = true
+            arenaEvent("صُفّي Lead-Lag الافتراضي في الحلبة (رصيد صفر أو أقل)")
+            log("الحلبة", "صُفّي منافس Lead-Lag الافتراضي داخل الحلبة؛ لا دخول جديد له. الحساب الرئيسي لم يتأثر.")
+        }
+        arenaHistTrend = (arenaHistTrend + arenaTrendEquity()).takeLast(1440)
+        arenaHistLl = (arenaHistLl + max(0.0, arenaLlEquity())).takeLast(1440)
+        arenaHistBasket = (arenaHistBasket + arenaBasketEquity()).takeLast(1440)
+        arenaHistCash = (arenaHistCash + 1000.0).takeLast(1440)
+    }
+
+    private fun arenaAccrueBorrow() {
+        val now = System.currentTimeMillis()
+        var changed = false
+        val updated = arenaLlPositions.map { pos ->
+            if (pos.direction >= 0) pos
+            else {
+                val from = if (pos.lastBorrowMs > 0L) pos.lastBorrowMs else pos.entryTime
+                val elapsedDays = (now - from).coerceAtLeast(0L) / 86_400_000.0
+                val charge = pos.notional * BORROW_DAILY_RATE * elapsedDays
+                if (charge > 0.0) {
+                    arenaLlBalance -= charge
+                    changed = true
+                    pos.copy(borrowAccrued = pos.borrowAccrued + charge, lastBorrowMs = now)
+                } else pos
+            }
+        }
+        if (changed) arenaLlPositions = updated
+    }
+
+    private fun arenaCheckExits() {
+        val now = System.currentTimeMillis()
+        for (pos in arenaLlPositions.toList()) {
+            val candle = candles[pos.symbol]?.lastOrNull()
+            val quote = exitQuote(pos.symbol, pos.direction)
+            if (candle == null && quote == null) continue
+            val high = candle?.high ?: quote!!
+            val low = candle?.low ?: quote!!
+            val open = candle?.open ?: quote!!
+            val hitStop = if (pos.direction > 0) low <= pos.stopPrice else high >= pos.stopPrice
+            val hitTake = if (pos.direction > 0) high >= pos.takePrice else low <= pos.takePrice
+            when {
+                hitStop -> {
+                    val gap = if (pos.direction > 0) open < pos.stopPrice else open > pos.stopPrice
+                    arenaClosePosition(pos, if (gap) open else pos.stopPrice,
+                        if (gap) "وقف خسارة (فجوة سعرية)" else "وقف خسارة")
+                }
+                hitTake -> arenaClosePosition(pos, pos.takePrice, "جني ربح")
+                now >= pos.expiryTime -> arenaClosePosition(pos, quote ?: pos.entryPrice, "وقف زمني")
+            }
+        }
+    }
+
+    // خروج حي بين الدقائق لمراكز Lead-Lag الافتراضية عند bid/ask.
+    private fun arenaCheckExitsLive() {
+        if (arenaStartMs == 0L) return
+        for (pos in arenaLlPositions.toList()) {
+            val tick = ticks[pos.symbol] ?: continue
+            val quote = if (pos.direction > 0) tick.bid else tick.ask
+            val hitStop = if (pos.direction > 0) quote <= pos.stopPrice else quote >= pos.stopPrice
+            val hitTake = if (pos.direction > 0) quote >= pos.takePrice else quote <= pos.takePrice
+            when {
+                hitStop -> arenaClosePosition(pos, pos.stopPrice, "وقف خسارة")
+                hitTake -> arenaClosePosition(pos, pos.takePrice, "جني ربح")
+            }
+        }
+    }
+
+    private fun arenaClosePosition(pos: ArenaPosition, rawPrice: Double, reason: String) {
+        val current = arenaLlPositions.firstOrNull {
+            it.symbol == pos.symbol && it.entryTime == pos.entryTime
+        } ?: return
+        arenaLlPositions = arenaLlPositions.filterNot {
+            it.symbol == current.symbol && it.entryTime == current.entryTime
+        }
+        val tick = ticks[current.symbol]
+        val bid = tick?.bid ?: rawPrice * 0.9999
+        val ask = tick?.ask ?: rawPrice * 1.0001
+        val mid = tick?.mid ?: rawPrice
+        val spreadBp = if (mid > 0.0) (ask - bid) / mid * 10000.0 else 0.0
+        val slipBp = (1.5 + spreadBp * 0.5).coerceIn(1.0, 40.0)
+        val isStop = reason.contains("وقف خسارة")
+        val base = if (current.direction > 0) {
+            if (isStop) min(bid, rawPrice) else bid
+        } else {
+            if (isStop) max(ask, rawPrice) else ask
+        }
+        val exitExec = roundPrice(base * (1.0 - current.direction * slipBp / 10000.0))
+        val gross = current.direction * (exitExec - current.entryPrice) * current.qty
+        val exitFee = exitExec * current.qty * TAKER_FEE_RATE
+        arenaLlBalance += gross - exitFee
+        val net = gross - current.entryFee - exitFee - current.borrowAccrued
+        arenaLlClosed = (arenaLlClosed + ArenaTrade(
+            symbol = current.symbol, direction = current.direction, netPnl = net,
+            notional = current.notional, entryTime = current.entryTime,
+            exitTime = System.currentTimeMillis(), exitReason = reason,
+            feesTotal = current.entryFee + exitFee,
+            borrowTotal = current.borrowAccrued, slipBp = slipBp
+        )).takeLast(500)
+        val dirText = if (current.direction > 0) "شراء" else "بيع مكشوف"
+        arenaEvent("Lead-Lag افتراضي: أُغلق $dirText ${current.symbol} ($reason) صافي ${fmtMoney(net)}")
+        log(
+            "حلبة Lead-Lag",
+            "أُغلق مركز افتراضي $dirText ${current.symbol} داخل الحلبة فقط بسبب: $reason. " +
+                "دخول ${fmtPrice(current.entryPrice)} ← خروج ${fmtPrice(exitExec)}، " +
+                "رسوم ${fmtMoney(current.entryFee + exitFee)}، صافي ${fmtMoney(net)}. " +
+                "الحساب الرئيسي لم يتأثر."
+        )
+        save()
+    }
+
+    // دخول Lead-Lag الافتراضي: نفس عتبات الظل (نبضة/ارتباط/حافة/تقلب/
+    // احتمال عادل) لكن التنفيذ ورقي داخل محفظة الحلبة المنفصلة فقط،
+    // بتنفيذ واقعي v2.3. زر الإيقاف الفوري وقاطع البيانات يوقفانه.
+    private fun arenaEvaluateLlEntries() {
+        if (arenaLlLiquidated || killSwitch) return
+        if (dataBreaker.isNotEmpty() || gapBlockEntries) return
+        val impulse = signals.firstOrNull()?.impulseBp ?: 0.0
+        if (abs(impulse) < 4.0) return
+        if (arenaLlPositions.size >= 3) return
+        for (sig in signals) {
+            val passes = sig.direction != 0 &&
+                arenaLlPositions.none { it.symbol == sig.symbol } &&
+                sig.corr >= corrThreshold &&
+                sig.edgeBp >= edgeThresholdBp &&
+                sig.volBp <= 80.0 &&
+                !(sig.direction > 0 && sig.fair5 < 0.51) &&
+                !(sig.direction < 0 && sig.fair5 > 0.49)
+            if (!passes) continue
+            arenaLlSignalsPassed += 1
+            if (arenaOpenLlPosition(sig)) return
+            arenaLlBlocked += 1
+            return
+        }
+    }
+
+    private fun arenaOpenLlPosition(sig: LeadLag): Boolean {
+        val eq = arenaLlEquity()
+        if (eq <= 0.0) return false
+        val stopPct = Engine.stopPctFor(sig.volBp)
+        var notional = Engine.notionalFor(eq, riskPct.coerceIn(0.1, 2.0), stopPct)
+        if (notional < MIN_NOTIONAL) return false
+        val candle = candles[sig.symbol]?.lastOrNull()
+        val quoteVol = if (candle != null) candle.volume * candle.close else 0.0
+        if (quoteVol > 0.0) notional = min(notional, quoteVol * 0.005)
+        if (notional < MIN_NOTIONAL) return false
+        val reserved = arenaLlPositions.sumOf {
+            if (it.direction > 0) it.notional else it.notional * 0.5
+        }
+        val margin = if (sig.direction > 0) notional else notional * 0.5
+        if (margin > max(0.0, arenaLlBalance - reserved)) return false
+        val tick = ticks[sig.symbol]
+        val refPrice = tick?.mid ?: sig.price
+        if (refPrice <= 0.0) return false
+        val bid = tick?.bid ?: refPrice * 0.9999
+        val ask = tick?.ask ?: refPrice * 1.0001
+        val slipBp = slipBpFor(sig.symbol, notional, sig.volBp / 100.0)
+        val rawExec = if (sig.direction > 0) ask * (1.0 + slipBp / 10000.0)
+        else bid * (1.0 - slipBp / 10000.0)
+        val execPrice = roundPrice(rawExec)
+        val qty = roundQty(notional / execPrice, execPrice)
+        if (qty <= 0.0) return false
+        val filled = qty * execPrice
+        val fee = filled * TAKER_FEE_RATE
+        arenaLlBalance -= fee
+        val now = System.currentTimeMillis()
+        arenaLlPositions = arenaLlPositions + ArenaPosition(
+            symbol = sig.symbol, direction = sig.direction,
+            entryPrice = execPrice, qty = qty, notional = filled,
+            entryFee = fee, entryTime = now,
+            expiryTime = now + 15 * 60_000L,
+            stopPrice = roundPrice(execPrice * (1.0 - sig.direction * stopPct)),
+            takePrice = roundPrice(execPrice * (1.0 + sig.direction * stopPct * 1.5)),
+            slipBp = slipBp, lastBorrowMs = now
+        )
+        val dirText = if (sig.direction > 0) "شراء" else "بيع مكشوف"
+        arenaEvent("Lead-Lag افتراضي: فُتح $dirText ${sig.symbol} ${fmtMoney(filled)} @ ${fmtPrice(execPrice)}")
+        log(
+            "حلبة Lead-Lag",
+            "فُتح مركز افتراضي $dirText ${sig.symbol} داخل الحلبة فقط: نبضة BTC " +
+                "${fmtNum(sig.impulseBp, 1)}bp، ρ=${fmtNum(sig.corr, 2)}، حافة " +
+                "${fmtNum(sig.edgeBp, 1)}bp، حجم ${fmtMoney(filled)} عند ${fmtPrice(execPrice)} " +
+                "(انزلاق ${fmtNum(slipBp, 1)}bp، رسم ${fmtMoney(fee)})، وقف " +
+                "${fmtNum(stopPct * 100, 2)}% وهدف 1.5× الوقف وانتهاء 15 دقيقة. " +
+                "الحساب الرئيسي لم يتأثر."
+        )
+        save()
+        return true
+    }
+
+    private fun arenaPeakAndDrawdown(history: List<Double>, current: Double): Triple<Double, Double, Double> {
+        var peak = 1000.0
+        var maxDd = 0.0
+        for (value in history + current) {
+            if (value > peak) peak = value
+            if (peak > 0.0) maxDd = max(maxDd, (peak - value) / peak * 100.0)
+        }
+        val giveback = if (peak > 0.0) max(0.0, (peak - current) / peak * 100.0) else 0.0
+        return Triple(peak, giveback, maxDd)
+    }
+
+    fun arenaStandings(): List<ArenaRow> {
+        val trendEq = arenaTrendEquity()
+        val llEq = max(0.0, arenaLlEquity())
+        val basketEq = arenaBasketEquity()
+        val trendTrades = closed.filter {
+            it.engine == "اتجاه 15د" && arenaStartMs > 0L && it.exitTime >= arenaStartMs
+        }
+        val trendWins = trendTrades.count { it.netPnl > 0.0 }
+        val (trendLow, trendHigh) = Stats.wilsonInterval(trendWins, trendTrades.size)
+        val llWins = arenaLlClosed.count { it.netPnl > 0.0 }
+        val (llLow, llHigh) = Stats.wilsonInterval(llWins, arenaLlClosed.size)
+        val (trendPeak, trendGive, trendDd) = arenaPeakAndDrawdown(arenaHistTrend, trendEq)
+        val (llPeak, llGive, llDd) = arenaPeakAndDrawdown(arenaHistLl, llEq)
+        val (basketPeak, basketGive, basketDd) = arenaPeakAndDrawdown(arenaHistBasket, basketEq)
+
+        val breakerBlocks = audit.count {
+            arenaStartMs > 0L && it.time >= arenaStartMs &&
+                (it.text.contains("قاطع العنقود") || it.text.contains("مُنع مركز"))
+        }
+        val dailyHaltSeen = dailyHalted || audit.any {
+            arenaStartMs > 0L && it.time >= arenaStartMs && it.text.contains("حد الخسارة اليومي 2% أوقف")
+        }
+        val trendMaxPosPct = if (equity() > 0.0) {
+            (positions.maxOfOrNull { it.notional } ?: 0.0) / equity() * 100.0
+        } else 0.0
+        val llMaxPosPct = if (llEq > 0.0) {
+            (arenaLlPositions.maxOfOrNull { it.notional } ?: 0.0) / llEq * 100.0
+        } else 0.0
+        val basketWeights = arenaBasketQty.mapValues { (sym, qty) ->
+            qty * (exitQuote(sym, 1) ?: 0.0)
+        }
+        val basketTop = basketWeights.maxByOrNull { it.value }
+        val basketTopPct = if (basketEq > 0.0 && basketTop != null) {
+            basketTop.value / basketEq * 100.0
+        } else 0.0
+
+        val trendStatus = when {
+            killSwitch -> "موقوف بقاطع" to "زر الإيقاف الفوري مفعّل"
+            dailyHalted -> "موقوف بقاطع" to "حد الخسارة اليومي 2%"
+            entryBlockReason() != null -> "موقوف بقاطع" to (entryBlockReason() ?: "")
+            else -> "نشط" to ""
+        }
+        val llStatus = when {
+            arenaLlLiquidated -> "مصفّى" to "رصيد الحلبة الافتراضي صفر أو أقل"
+            killSwitch -> "موقوف بقاطع" to "زر الإيقاف الفوري يوقف دخوله أيضًا"
+            dataBreaker.isNotEmpty() -> "موقوف بقاطع" to dataBreaker
+            else -> "نشط" to ""
+        }
+
+        val rows = listOf(
+            ArenaRow(
+                id = "trend", name = "اتجاه 15د — حسابك الفعلي",
+                desc = "محركك الحالي نفسه، مُطبّعًا لبداية 1000$",
+                equity = trendEq, returnPct = (trendEq - 1000.0) / 10.0,
+                trades = trendTrades.size, wins = trendWins, hasWinRate = true,
+                winRatePct = if (trendTrades.isEmpty()) 0.0
+                else trendWins * 100.0 / trendTrades.size,
+                winLowPct = trendLow, winHighPct = trendHigh,
+                peak = trendPeak, givebackPct = trendGive, maxDrawdownPct = trendDd,
+                feesPaid = trendTrades.sumOf { it.feesTotal + it.borrowTotal } +
+                    positions.sumOf { it.entryFee },
+                status = trendStatus.first, statusReason = trendStatus.second,
+                tags = listOfNotNull(
+                    "أكبر مركز الآن ${fmtNum(trendMaxPosPct, 1)}% من الرصيد",
+                    if (breakerBlocks > 0) "منع قاطع ×$breakerBlocks منذ بدء الحلبة" else null,
+                    if (dailyHaltSeen) "فعّل الإيقاف اليومي" else null,
+                    "بلا رافعة، وقف ATR وهدف ضعف الوقف"
+                ),
+                history = arenaHistTrend,
+                openText = if (positions.isEmpty()) "مراكز مفتوحة: لا شيء"
+                else "مراكز مفتوحة: " + positions.joinToString("، ") {
+                    "${if (it.direction > 0) "شراء" else "بيع مكشوف"} ${it.symbol} ${fmtMoney(it.notional)}"
+                },
+                lastTradesText = if (trendTrades.isEmpty()) ""
+                else "آخر صفقات: " + trendTrades.takeLast(3).reversed().joinToString("، ") {
+                    "${it.symbol} ${fmtMoney(it.netPnl)} (${it.exitReason})"
+                }
+            ),
+            ArenaRow(
+                id = "leadlag", name = "Lead-Lag — افتراضي بالحلبة",
+                desc = "محفظة منفصلة داخل الحلبة فقط، لا تمس حسابك الرئيسي",
+                equity = llEq, returnPct = (llEq - 1000.0) / 10.0,
+                trades = arenaLlClosed.size, wins = llWins, hasWinRate = true,
+                winRatePct = if (arenaLlClosed.isEmpty()) 0.0
+                else llWins * 100.0 / arenaLlClosed.size,
+                winLowPct = llLow, winHighPct = llHigh,
+                peak = llPeak, givebackPct = llGive, maxDrawdownPct = llDd,
+                feesPaid = arenaLlClosed.sumOf { it.feesTotal + it.borrowTotal } +
+                    arenaLlPositions.sumOf { it.entryFee + it.borrowAccrued },
+                status = llStatus.first, statusReason = llStatus.second,
+                tags = listOfNotNull(
+                    "إشارات اجتازت العتبات ×$arenaLlSignalsPassed",
+                    if (arenaLlBlocked > 0) "تعذر تنفيذ ×$arenaLlBlocked (حجم/هامش/سيولة)" else null,
+                    "أكبر مركز الآن ${fmtNum(llMaxPosPct, 1)}% من رصيده",
+                    "تكاليف واقعية قد تتجاوز 14bp المفترضة بالحافة"
+                ),
+                history = arenaHistLl,
+                openText = if (arenaLlPositions.isEmpty()) "مراكز افتراضية مفتوحة: لا شيء"
+                else "مراكز افتراضية مفتوحة: " + arenaLlPositions.joinToString("، ") {
+                    "${if (it.direction > 0) "شراء" else "بيع مكشوف"} ${it.symbol} ${fmtMoney(it.notional)}"
+                },
+                lastTradesText = if (arenaLlClosed.isEmpty()) ""
+                else "آخر صفقات افتراضية: " + arenaLlClosed.takeLast(3).reversed().joinToString("، ") {
+                    "${it.symbol} ${fmtMoney(it.netPnl)} (${it.exitReason})"
+                }
+            ),
+            ArenaRow(
+                id = "basket", name = "سلة العملات السبع",
+                desc = "شراء متساوٍ عند البدء واحتفاظ، بلا إعادة موازنة",
+                equity = basketEq, returnPct = (basketEq - 1000.0) / 10.0,
+                trades = 0, wins = 0, hasWinRate = false,
+                winRatePct = 0.0, winLowPct = 0.0, winHighPct = 100.0,
+                peak = basketPeak, givebackPct = basketGive, maxDrawdownPct = basketDd,
+                feesPaid = arenaBasketFees,
+                status = "نشط", statusReason = "",
+                tags = listOfNotNull(
+                    if (basketTop != null) "أكبر وزن الآن ${basketTop.key} ${fmtNum(basketTopPct, 1)}%" else null,
+                    "7 أرجل متساوية عند البدء، قيمة بسعر bid"
+                ),
+                history = arenaHistBasket,
+                openText = "محتفظ بـ: " + SYMBOLS.joinToString("، "),
+                lastTradesText = ""
+            ),
+            ArenaRow(
+                id = "cash", name = "نقد بلا تداول",
+                desc = "مرجع الأمان: لا مخاطرة ولا عائد",
+                equity = 1000.0, returnPct = 0.0,
+                trades = 0, wins = 0, hasWinRate = false,
+                winRatePct = 0.0, winLowPct = 0.0, winHighPct = 100.0,
+                peak = 1000.0, givebackPct = 0.0, maxDrawdownPct = 0.0,
+                feesPaid = 0.0,
+                status = "نشط", statusReason = "خامل عمدًا",
+                tags = listOf("يخسر فقط أمام التضخم وتكلفة الفرصة"),
+                history = arenaHistCash,
+                openText = "مراكز مفتوحة: لا شيء أبدًا",
+                lastTradesText = ""
+            )
+        )
+        return rows.sortedByDescending { it.equity }
+    }
+
+    fun arenaText(): String {
+        val builder = StringBuilder()
+        builder.append("الحلبة Arena — أربعة منافسين ورقيين من 1000$ بنفس لحظة البدء
+")
+        if (arenaStartMs == 0L) {
+            builder.append("لم تبدأ بعد (بانتظار أول بيانات كاملة).
+")
+            return builder.toString()
+        }
+        for ((index, row) in arenaStandings().withIndex()) {
+            builder.append("#").append(index + 1).append(" ").append(row.name)
+                .append(": ").append(fmtMoney(row.equity))
+                .append(" (").append(fmtNum(row.returnPct, 2)).append("%)، صفقات ")
+                .append(row.trades).append("، فوز ").append(fmtNum(row.winRatePct, 1))
+                .append("% ويلسون [").append(fmtNum(row.winLowPct, 1)).append("، ")
+                .append(fmtNum(row.winHighPct, 1)).append("]، أعلى رصيد ")
+                .append(fmtMoney(row.peak)).append("، تراجع من القمة ")
+                .append(fmtNum(row.givebackPct, 2)).append("%، أقصى تراجع ")
+                .append(fmtNum(row.maxDrawdownPct, 2)).append("%، رسوم ")
+                .append(fmtMoney(row.feesPaid)).append("، الحالة ").append(row.status)
+                .append("
+")
+        }
+        return builder.toString()
+    }
+
     // ملخص يوم واحد من الصفقات المغلقة فيه (v2.1، عرض فقط).
     private fun daySummaryText(day: String): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -620,7 +1122,8 @@ class BrainState(context: Context) {
             checkExits()
             checkDailyHalt()
             val btcTime = merged["BTC"]?.lastOrNull()?.time ?: 0L
-            if (btcTime != 0L && btcTime != lastEvaluatedCandleTime) {
+            val newMinuteCandle = btcTime != 0L && btcTime != lastEvaluatedCandleTime
+            if (newMinuteCandle) {
                 lastEvaluatedCandleTime = btcTime
                 evaluateEntries()
             }
@@ -630,6 +1133,7 @@ class BrainState(context: Context) {
                 lastTrendCandleTime = trendTime
                 evaluateTrendEntries()
             }
+            arenaStep(newMinuteCandle)
             equityHistory = (equityHistory + equity()).takeLast(1000)
             save()
         } catch (e: Exception) {
@@ -1163,6 +1667,7 @@ class BrainState(context: Context) {
         ordersRejected = 0
         liveEvents = emptyList()
         segmentStartMs = System.currentTimeMillis()
+        resetArenaFields()
         audit = emptyList()
         recordExperiment("إعادة تعيين", "حساب ورقي جديد 1000$؛ سجل التجارب محفوظ عمدًا.")
         log("مراقب الرصيد", "أُعيد تعيين الحساب الورقي إلى 1000$ ومسح المراكز والصفقات السابقة.")
@@ -1323,7 +1828,7 @@ class BrainState(context: Context) {
     }
 
     fun exportText(): String {
-        return confidenceText() + "\n" + experimentsText() + "\n" + auditText()
+        return confidenceText() + "\n" + arenaText() + "\n" + experimentsText() + "\n" + auditText()
     }
 
     fun exportCsv(): String {
@@ -1346,7 +1851,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.5 realistic paper lab")
+        root.put("app", "Trading Brain v2.6 arena paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
@@ -1371,6 +1876,25 @@ class BrainState(context: Context) {
             cards.put(obj)
         }
         root.put("confidence", cards)
+        val arenaArr = JSONArray()
+        for (row in arenaStandings()) {
+            val obj = JSONObject()
+            obj.put("id", row.id)
+            obj.put("name", row.name)
+            obj.put("equity", row.equity)
+            obj.put("returnPct", row.returnPct)
+            obj.put("trades", row.trades)
+            obj.put("winRatePct", row.winRatePct)
+            obj.put("winCi95", JSONArray().put(row.winLowPct).put(row.winHighPct))
+            obj.put("peak", row.peak)
+            obj.put("givebackPct", row.givebackPct)
+            obj.put("maxDrawdownPct", row.maxDrawdownPct)
+            obj.put("feesPaid", row.feesPaid)
+            obj.put("status", row.status)
+            arenaArr.put(obj)
+        }
+        root.put("arenaStartMs", arenaStartMs)
+        root.put("arena", arenaArr)
         val exps = JSONArray()
         for (entry in experiments) {
             val obj = JSONObject()
@@ -1527,6 +2051,52 @@ class BrainState(context: Context) {
             val histArr = JSONArray()
             for (value in equityHistory) histArr.put(value)
             root.put("equityHistory", histArr)
+            root.put("arenaStartMs", arenaStartMs)
+            root.put("arenaBaseEquity", arenaBaseEquity)
+            root.put("arenaBasketFees", arenaBasketFees)
+            val basketObj = JSONObject()
+            for ((sym, qty) in arenaBasketQty) basketObj.put(sym, qty)
+            root.put("arenaBasketQty", basketObj)
+            root.put("arenaLlBalance", arenaLlBalance)
+            root.put("arenaLlLiquidated", arenaLlLiquidated)
+            root.put("arenaLlSignalsPassed", arenaLlSignalsPassed)
+            root.put("arenaLlBlocked", arenaLlBlocked)
+            val arenaPosArr = JSONArray()
+            for (pos in arenaLlPositions) {
+                val obj = JSONObject()
+                obj.put("symbol", pos.symbol); obj.put("direction", pos.direction)
+                obj.put("entryPrice", pos.entryPrice); obj.put("qty", pos.qty)
+                obj.put("notional", pos.notional); obj.put("entryFee", pos.entryFee)
+                obj.put("entryTime", pos.entryTime); obj.put("expiryTime", pos.expiryTime)
+                obj.put("stopPrice", pos.stopPrice); obj.put("takePrice", pos.takePrice)
+                obj.put("slipBp", pos.slipBp); obj.put("borrowAccrued", pos.borrowAccrued)
+                obj.put("lastBorrowMs", pos.lastBorrowMs)
+                arenaPosArr.put(obj)
+            }
+            root.put("arenaLlPositions", arenaPosArr)
+            val arenaClosedArr = JSONArray()
+            for (trade in arenaLlClosed) {
+                val obj = JSONObject()
+                obj.put("symbol", trade.symbol); obj.put("direction", trade.direction)
+                obj.put("netPnl", trade.netPnl); obj.put("notional", trade.notional)
+                obj.put("entryTime", trade.entryTime); obj.put("exitTime", trade.exitTime)
+                obj.put("exitReason", trade.exitReason); obj.put("feesTotal", trade.feesTotal)
+                obj.put("borrowTotal", trade.borrowTotal); obj.put("slipBp", trade.slipBp)
+                arenaClosedArr.put(obj)
+            }
+            root.put("arenaLlClosed", arenaClosedArr)
+            val arenaEventsArr = JSONArray()
+            for (event in arenaEvents) arenaEventsArr.put(event)
+            root.put("arenaEvents", arenaEventsArr)
+            fun histJson(list: List<Double>): JSONArray {
+                val arr = JSONArray()
+                for (value in list) arr.put(value)
+                return arr
+            }
+            root.put("arenaHistTrend", histJson(arenaHistTrend))
+            root.put("arenaHistLl", histJson(arenaHistLl))
+            root.put("arenaHistBasket", histJson(arenaHistBasket))
+            root.put("arenaHistCash", histJson(arenaHistCash))
             prefs.edit()
                 .putString("state_json", root.toString())
                 .putBoolean("background_enabled", backgroundEnabled)
@@ -1683,6 +2253,78 @@ class BrainState(context: Context) {
             val loadedHistory = ArrayList<Double>()
             for (i in 0 until histArr.length()) loadedHistory.add(histArr.getDouble(i))
             if (loadedHistory.isNotEmpty()) equityHistory = loadedHistory
+            arenaStartMs = root.optLong("arenaStartMs", 0L)
+            arenaBaseEquity = root.optDouble("arenaBaseEquity", 0.0)
+            arenaBasketFees = root.optDouble("arenaBasketFees", 0.0)
+            val basketObj = root.optJSONObject("arenaBasketQty")
+            if (basketObj != null) {
+                val loadedBasket = HashMap<String, Double>()
+                val keys = basketObj.keys()
+                while (keys.hasNext()) {
+                    val sym = keys.next()
+                    loadedBasket[sym] = basketObj.optDouble(sym, 0.0)
+                }
+                arenaBasketQty = loadedBasket
+            }
+            arenaLlBalance = root.optDouble("arenaLlBalance", 1000.0)
+            arenaLlLiquidated = root.optBoolean("arenaLlLiquidated", false)
+            arenaLlSignalsPassed = root.optInt("arenaLlSignalsPassed", 0)
+            arenaLlBlocked = root.optInt("arenaLlBlocked", 0)
+            val arenaPosArr = root.optJSONArray("arenaLlPositions") ?: JSONArray()
+            val loadedArenaPos = ArrayList<ArenaPosition>()
+            for (i in 0 until arenaPosArr.length()) {
+                val obj = arenaPosArr.getJSONObject(i)
+                loadedArenaPos.add(ArenaPosition(
+                    symbol = obj.optString("symbol", ""),
+                    direction = obj.optInt("direction", 1),
+                    entryPrice = obj.optDouble("entryPrice", 0.0),
+                    qty = obj.optDouble("qty", 0.0),
+                    notional = obj.optDouble("notional", 0.0),
+                    entryFee = obj.optDouble("entryFee", 0.0),
+                    entryTime = obj.optLong("entryTime", 0L),
+                    expiryTime = obj.optLong("expiryTime", 0L),
+                    stopPrice = obj.optDouble("stopPrice", 0.0),
+                    takePrice = obj.optDouble("takePrice", 0.0),
+                    slipBp = obj.optDouble("slipBp", 0.0),
+                    borrowAccrued = obj.optDouble("borrowAccrued", 0.0),
+                    lastBorrowMs = obj.optLong("lastBorrowMs", 0L)
+                ))
+            }
+            arenaLlPositions = loadedArenaPos
+            val arenaClosedArr = root.optJSONArray("arenaLlClosed") ?: JSONArray()
+            val loadedArenaClosed = ArrayList<ArenaTrade>()
+            for (i in 0 until arenaClosedArr.length()) {
+                val obj = arenaClosedArr.getJSONObject(i)
+                loadedArenaClosed.add(ArenaTrade(
+                    symbol = obj.optString("symbol", ""),
+                    direction = obj.optInt("direction", 1),
+                    netPnl = obj.optDouble("netPnl", 0.0),
+                    notional = obj.optDouble("notional", 0.0),
+                    entryTime = obj.optLong("entryTime", 0L),
+                    exitTime = obj.optLong("exitTime", 0L),
+                    exitReason = obj.optString("exitReason", ""),
+                    feesTotal = obj.optDouble("feesTotal", 0.0),
+                    borrowTotal = obj.optDouble("borrowTotal", 0.0),
+                    slipBp = obj.optDouble("slipBp", 0.0)
+                ))
+            }
+            arenaLlClosed = loadedArenaClosed
+            val arenaEventsArr = root.optJSONArray("arenaEvents") ?: JSONArray()
+            val loadedArenaEvents = ArrayList<String>()
+            for (i in 0 until arenaEventsArr.length()) {
+                loadedArenaEvents.add(arenaEventsArr.optString(i, ""))
+            }
+            arenaEvents = loadedArenaEvents
+            fun loadHist(key: String): List<Double> {
+                val arr = root.optJSONArray(key) ?: return listOf(1000.0)
+                val list = ArrayList<Double>()
+                for (i in 0 until arr.length()) list.add(arr.optDouble(i, 1000.0))
+                return if (list.isEmpty()) listOf(1000.0) else list
+            }
+            arenaHistTrend = loadHist("arenaHistTrend")
+            arenaHistLl = loadHist("arenaHistLl")
+            arenaHistBasket = loadHist("arenaHistBasket")
+            arenaHistCash = loadHist("arenaHistCash")
         } catch (e: Exception) {
             status = "تعذر قراءة الحالة المحفوظة؛ بدأ التطبيق بحساب ورقي جديد 1000$."
         }
