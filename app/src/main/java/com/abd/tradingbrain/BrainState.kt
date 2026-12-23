@@ -217,6 +217,19 @@ class BrainState(context: Context) {
             )
             save()
         }
+        // ترحيل v2.5 مرة واحدة: أزرار بداية/نهاية السجل بضغطة واحدة.
+        // واجهة فقط — لا تغيير تداول، والبيانات لا تُمس.
+        if (!prefs.getBoolean("v25_migrated", false)) {
+            prefs.edit().putBoolean("v25_migrated", true).apply()
+            recordExperiment("ترحيل v2.5", "أزرار بداية/نهاية السجل بضغطة واحدة — واجهة فقط، لا تغيير تداول.")
+            log(
+                "مختبر v2.5",
+                "أصبح للسجل الكامل زران ثابتان: ⏫ بداية السجل و⏬ نهاية " +
+                    "السجل، كل واحد بضغطة واحدة، ولمس شريط السجل في اللوحة " +
+                    "يفتح السجل الكامل. لا تغيير في التداول أو العتبات."
+            )
+            save()
+        }
         settingsSnapshot = settingsText()
     }
 
@@ -1333,7 +1346,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.4 realistic paper lab")
+        root.put("app", "Trading Brain v2.5 realistic paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())

@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -86,7 +89,12 @@ fun TradingBrainApp() {
     val scope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
     var showSections by remember { mutableStateOf(false) }
-    BackHandler(enabled = showSections) { showSections = false }
+    // شاشة سجل كاملة: (النوع، البدء من النهاية؟) — null يعني مغلقة.
+    var logView by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // قاعدة الرجوع: السجل الكامل أولًا، ثم الأقسام للوحة، والخروج
+    // فقط من جذر اللوحة بضغطة مزدوجة (داخل MissionControl).
+    BackHandler(enabled = logView != null) { logView = null }
+    BackHandler(enabled = showSections && logView == null) { showSections = false }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -125,11 +133,20 @@ fun TradingBrainApp() {
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(modifier = Modifier.fillMaxSize(), color = BgColor) {
-                if (!showSections) {
+                val openLog = logView
+                if (openLog != null) {
+                    FullLogScreen(
+                        state = state,
+                        kind = openLog.first,
+                        startAtEnd = openLog.second,
+                        onBack = { logView = null }
+                    )
+                } else if (!showSections) {
                     MissionControl(
                         state = state,
                         onOpenSections = { showSections = true },
-                        onRefresh = { scope.launch { state.refresh() } }
+                        onRefresh = { scope.launch { state.refresh() } },
+                        onOpenLog = { logView = Pair("audit", true) }
                     )
                 } else Column(
                     modifier = Modifier
@@ -333,8 +350,14 @@ fun TradingBrainApp() {
                     }
 
                     LongBacktestSection(state = state, scope = scope)
-                    ExperimentsSection(state = state)
-                    AuditSection(state = state)
+                    ExperimentsSection(
+                        state = state,
+                        onOpenLog = { atEnd -> logView = Pair("experiments", atEnd) }
+                    )
+                    AuditSection(
+                        state = state,
+                        onOpenLog = { atEnd -> logView = Pair("audit", atEnd) }
+                    )
                     DisclosuresSection()
 
                     Row(
@@ -922,8 +945,10 @@ fun StatsSection(state: BrainState) {
 }
 
 @Composable
-fun AuditSection(state: BrainState) {
+fun AuditSection(state: BrainState, onOpenLog: (Boolean) -> Unit = {}) {
     SectionCard(title = "سجل التدقيق — سبب كل قرار") {
+        LogNavButtons(total = state.audit.size, onOpenLog = onOpenLog)
+        Spacer(modifier = Modifier.height(6.dp))
         if (state.audit.isEmpty()) {
             Text(text = "السجل فارغ بعد؛ سيظهر أول قرار مع أول تحديث.", fontSize = 13.sp, color = MutedColor)
             return@SectionCard
@@ -1233,8 +1258,10 @@ fun LongBacktestSection(state: BrainState, scope: kotlinx.coroutines.CoroutineSc
 }
 
 @Composable
-fun ExperimentsSection(state: BrainState) {
+fun ExperimentsSection(state: BrainState, onOpenLog: (Boolean) -> Unit = {}) {
     SectionCard(title = "سجل التجارب") {
+        LogNavButtons(total = state.experiments.size, onOpenLog = onOpenLog)
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = "كل تغيير إعدادات أو عتبات أو اختبار يُسجل هنا بتاريخه، " +
                 "حتى لا تُخفى المحاولات الفاشلة ولا تُعاد كتابة التاريخ.",
@@ -1298,5 +1325,125 @@ fun DisclosuresSection() {
             fontSize = 12.sp,
             color = MutedColor
         )
+    }
+}
+
+// أزرار تنقّل السجل (v2.5): بداية/نهاية بضغطة واحدة.
+@Composable
+fun LogNavButtons(total: Int, onOpenLog: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Button(
+            onClick = { onOpenLog(false) },
+            modifier = Modifier.weight(1f)
+        ) { Text(text = "⏫ بداية السجل") }
+        Button(
+            onClick = { onOpenLog(true) },
+            modifier = Modifier.weight(1f)
+        ) { Text(text = "⏬ نهاية السجل") }
+    }
+    Text(
+        text = "السجل الكامل: $total سطرًا — الزر ينقلك فورًا بضغطة واحدة.",
+        fontSize = 11.sp,
+        color = MutedColor
+    )
+}
+
+// شاشة سجل كاملة بترتيب زمني (الأقدم أولًا): شريط أزرار ثابت أعلى
+// الشاشة لا يختفي مع التمرير ولا يغطي النص، ومؤشر موضع سطر/المجموع.
+@Composable
+fun FullLogScreen(
+    state: BrainState,
+    kind: String,
+    startAtEnd: Boolean,
+    onBack: () -> Unit
+) {
+    val isAudit = kind == "audit"
+    val lines: List<String> = if (isAudit) {
+        state.audit.map { entry -> "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}" }
+    } else {
+        state.experiments.map { entry -> "${fmtTime(entry.time)} [${entry.kind}] ${entry.detail}" }
+    }
+    val listState = rememberLazyListState()
+    val logScope = rememberCoroutineScope()
+    LaunchedEffect(kind, startAtEnd) {
+        if (startAtEnd && lines.isNotEmpty()) {
+            listState.scrollToItem(lines.lastIndex)
+        } else {
+            listState.scrollToItem(0)
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = onBack) {
+                Text(text = "← رجوع")
+            }
+            Text(
+                text = if (isAudit) "سجل التدقيق الكامل" else "سجل التجارب الكامل",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextColor,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    logScope.launch { listState.scrollToItem(0) }
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text(text = "⏫ بداية السجل") }
+            Button(
+                onClick = {
+                    logScope.launch {
+                        if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text(text = "⏬ نهاية السجل") }
+        }
+        Text(
+            text = if (lines.isEmpty()) {
+                "السجل فارغ بعد."
+            } else {
+                "سطر ${listState.firstVisibleItemIndex + 1} من ${lines.size} — الأقدم أولًا والأحدث في النهاية."
+            },
+            fontSize = 12.sp,
+            color = MutedColor
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            itemsIndexed(lines) { index, line ->
+                Text(
+                    text = "${index + 1}. $line",
+                    fontSize = 12.sp,
+                    color = if (index == lines.lastIndex) TextColor else MutedColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(CardColor, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
     }
 }

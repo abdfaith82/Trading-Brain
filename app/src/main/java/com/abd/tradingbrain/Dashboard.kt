@@ -102,7 +102,8 @@ private data class AgentNode(
 fun MissionControl(
     state: BrainState,
     onOpenSections: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenLog: () -> Unit = {}
 ) {
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
     var exitArmedAt by remember { mutableStateOf(0L) }
@@ -255,7 +256,8 @@ fun MissionControl(
                         angle = angle,
                         pulseValue = pulseValue,
                         sessionSec = sessionSec,
-                        onDetail = { title, body -> detail = Pair(title, body) }
+                        onDetail = { title, body -> detail = Pair(title, body) },
+                        onOpenLog = onOpenLog
                     )
                 }
             }
@@ -398,7 +400,8 @@ private fun BoardContent(
     angle: Float,
     pulseValue: Float,
     sessionSec: Long,
-    onDetail: (String, String) -> Unit
+    onDetail: (String, String) -> Unit,
+    onOpenLog: () -> Unit = {}
 ) {
     // تخطيط متجاوب بأوزان: مجموع الأقسام = ارتفاع viewport بالضبط،
     // فكل بطاقة داخل الحدود عند 100% بلا فراغ وبلا قصّ.
@@ -474,7 +477,7 @@ private fun BoardContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ConfidenceMini(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
-            LogStrip(state = state, modifier = Modifier.weight(1.2f).fillMaxHeight())
+            LogStrip(state = state, modifier = Modifier.weight(1.2f).fillMaxHeight(), onOpenLog = onOpenLog)
         }
     }
 }
@@ -521,7 +524,7 @@ private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Mo
                 color = if (state.serviceRunning) McGreen else McAmber
             )
             Text(
-                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.4 • ${fmtTime(state.lastUpdate)}",
+                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} (نُفذ ${state.ordersFilled}/رُفض ${state.ordersRejected}) • v2.5 • ${fmtTime(state.lastUpdate)}",
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 color = McMuted
@@ -1263,8 +1266,12 @@ private fun ConfidenceMini(state: BrainState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun LogStrip(state: BrainState, modifier: Modifier = Modifier) {
-    McCardBox(title = "سجل القرارات — آخر ما حدث", modifier = modifier) {
+private fun LogStrip(state: BrainState, modifier: Modifier = Modifier, onOpenLog: () -> Unit = {}) {
+    McCardBox(
+        title = "سجل القرارات — المس للسجل الكامل ⏫⏬",
+        modifier = modifier,
+        onClick = onOpenLog
+    ) {
         if (state.audit.isEmpty()) {
             Text(text = "بانتظار أول قرار…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
