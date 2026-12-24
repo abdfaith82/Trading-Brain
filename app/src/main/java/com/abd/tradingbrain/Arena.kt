@@ -98,13 +98,15 @@ data class ArenaRow(
     val tags: List<String>,
     val history: List<Double>,
     val openText: String,
-    val lastTradesText: String
+    val lastTradesText: String,
+    val tradesLabel: String = "صفقات مغلقة"
 )
 
 fun arenaColor(id: String): Color = when (id) {
     "trend" -> Color(0xFF22C55E)
     "leadlag" -> Color(0xFFF97316)
     "basket" -> Color(0xFF38BDF8)
+    "weekly" -> Color(0xFFA78BFA)
     else -> Color(0xFFE5EDF7)
 }
 
@@ -193,7 +195,8 @@ fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
                 )
                 Text(
                     text = if (started) {
-                        "أربعة منافسين ورقيين بدأوا معًا من 1000$ على نفس البيانات الحية. " +
+                        "خمسة منافسين ورقيين من 1000$ على نفس البيانات الحية " +
+                            "(الزخم الأسبوعي يبدأ عند أول شموع يومية كاملة). " +
                             "⏱️ زمن الحلبة $elapsedText — آخر تحديث ${fmtTime(state.lastUpdate)}."
                     } else {
                         "الحلبة تبدأ تلقائيًا عند أول بيانات حية كاملة للعملات السبع، " +
@@ -300,7 +303,7 @@ fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
                     )
                     Text(
                         text = if (row.hasWinRate) {
-                            "صفقات مغلقة ${row.trades} — فوز ${row.wins} " +
+                            "${row.tradesLabel} ${row.trades} — فوز ${row.wins} " +
                                 "(${fmtNum(row.winRatePct, 1)}%، ويلسون 95%: " +
                                 "${fmtNum(row.winLowPct, 1)}–${fmtNum(row.winHighPct, 1)}%)" +
                                 if (row.trades < 30) " — عينة صغيرة، ضجيج" else ""
@@ -408,7 +411,12 @@ fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
                         "اقتراض مكشوف) — لا يفتح أي صفقة في حسابك الرئيسي أبدًا، وتكاليفه " +
                         "الواقعية قد تتجاوز 14bp التي افترضتها معايرة الحافة. السلة شراء " +
                         "متساوٍ للعملات السبع عند البدء بلا إعادة موازنة، وقيمتها بسعر bid. " +
-                        "النقد مرجع بلا مخاطرة. لا رافعة، لا متوسط نزول، لا وعد ربح، " +
+                        "النقد مرجع بلا مخاطرة. الزخم الأسبوعي البطيء تجريبي بلا حافة " +
+                        "مثبتة: تأهيل بزخم 28/14 يومًا فوق الصفر والسعر فوق متوسط 30 " +
+                        "يومًا، أوزان متساوية بسقف 40% والباقي نقد، موازنة كل 7 أيام " +
+                        "بتكاليف على المتداول فقط، وإيقاف مسجل مسبقًا عند تراجع 15% أو " +
+                        "فترة ثقة سالبة بعد 12 أسبوعًا مكتملًا. اتجاه 15د ظل تعليمي منذ " +
+                        "v2.8 بعد 78 صفقة بلا حافة. لا رافعة، لا متوسط نزول، لا وعد ربح، " +
                         "والحلبة تعمل بالخلفية مع خدمة التطبيق وتُحفظ حالتها. " +
                         "زر الإيقاف الفوري يوقف دخول Lead-Lag الافتراضي أيضًا.",
                     fontSize = 12.sp,

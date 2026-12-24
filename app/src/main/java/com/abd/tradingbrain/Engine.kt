@@ -25,6 +25,7 @@ const val TAKER_FEE_RATE = 0.001 // رسم آخذ سيولة واقعي 0.10% ل
 const val BORROW_DAILY_RATE = 0.0003 // اقتراض بيع مكشوف 0.03% يوميًا من الحجم
 const val MIN_NOTIONAL = 10.0 // حد أدنى لقيمة الأمر بالدولار
 const val SEGMENT_V23 = "v2.3 واقعي"
+const val SEGMENT_V28 = "v2.8 ظل الاتجاه + زخم أسبوعي"
 
 data class Tick(
     val symbol: String,

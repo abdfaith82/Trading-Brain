@@ -171,7 +171,7 @@ fun TradingBrainApp() {
                         color = TextColor
                     )
                     Text(
-                        text = "مختبر تداول ورقي شفاف إحصائيًا: يقيس ويشرح كل قرار ويعرض عدم اليقين — Lead-Lag ظل تعليمي، اتجاه 15د تجريبي",
+                        text = "مختبر تداول ورقي شفاف إحصائيًا: يقيس ويشرح كل قرار ويعرض عدم اليقين — Lead-Lag واتجاه 15د ظل تعليمي، زخم أسبوعي تجريبي بالحلبة",
                         fontSize = 13.sp,
                         color = MutedColor
                     )
@@ -284,9 +284,9 @@ fun TradingBrainApp() {
 
                     SectionCard(title = "🏟️ الحلبة — Arena") {
                         Text(
-                            text = "جدول صدارة حي لأربعة منافسين ورقيين من 1000$: اتجاه 15د " +
-                                "الفعلي، Lead-Lag افتراضي داخل الحلبة فقط، سلة العملات السبع، " +
-                                "ونقد — بفترات ثقة ووسوم سلوك وحالة بقاء.",
+                            text = "جدول صدارة حي لخمسة منافسين ورقيين من 1000$: اتجاه 15د ظل " +
+                                "تعليمي، Lead-Lag افتراضي داخل الحلبة فقط، سلة العملات السبع، " +
+                                "زخم أسبوعي بطيء تجريبي، ونقد — بفترات ثقة ووسوم سلوك وحالة بقاء.",
                             fontSize = 13.sp,
                             color = MutedColor
                         )
@@ -849,19 +849,27 @@ fun SettingsSection(state: BrainState) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "محرك اتجاه 15د التجريبي",
+                text = "دخول اتجاه 15د (مطفأ = ظل تعليمي)",
                 fontSize = 14.sp,
                 color = TextColor,
                 modifier = Modifier.weight(1f)
             )
             Switch(
                 checked = state.trendEnabled,
-                onCheckedChange = { value ->
-                    state.trendEnabled = value
-                    state.noteToggleChange()
-                }
+                onCheckedChange = { value -> state.setTrendEnabled(value) }
             )
         }
+        Text(
+            text = if (state.trendEnabled) {
+                "⚠️ اتجاه 15د مفعّل يدويًا رغم 78 صفقة بلا حافة؛ مقطع تجربة جديد موثق."
+            } else {
+                "اتجاه 15د ظل تعليمي — أُوقف بعد 78 صفقة بلا حافة (فوز 33.3%، " +
+                    "عائد متوقع -\$0.52). إشاراته تستمر بلا دخول: ${state.trendShadowNearest} " +
+                    "إعادة تفعيله تبدأ مقطع تجربة جديدًا وتُسجل بسجل التجارب."
+            },
+            fontSize = 12.sp,
+            color = MutedColor
+        )
         Text(
             text = "عتبة الارتباط ρ: ${fmtNum(state.corrThreshold, 2)}",
             fontSize = 13.sp,

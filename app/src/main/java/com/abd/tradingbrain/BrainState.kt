@@ -100,6 +100,27 @@ class BrainState(context: Context) {
     var arenaHistLl by mutableStateOf<List<Double>>(listOf(1000.0))
     var arenaHistBasket by mutableStateOf<List<Double>>(listOf(1000.0))
     var arenaHistCash by mutableStateOf<List<Double>>(listOf(1000.0))
+    // منافس الحلبة الخامس v2.8: زخم أسبوعي بطيء ورقي من 1000$.
+    // معايير مسجلة مسبقًا من بحث المرحلة الثانية (زخم 1-4 أسابيع،
+    // إعادة موازنة أسبوعية، رابحون فقط/نقد، تكاليف عند الموازنة فقط).
+    var arenaWmStartedMs by mutableStateOf(0L)
+    var arenaWmCash by mutableStateOf(1000.0)
+    var arenaWmQty by mutableStateOf<Map<String, Double>>(emptyMap())
+    var arenaWmFees by mutableStateOf(0.0)
+    var arenaWmHist by mutableStateOf<List<Double>>(listOf(1000.0))
+    var arenaWmLastRebalanceMs by mutableStateOf(0L)
+    var arenaWmRebalances by mutableStateOf(0)
+    var arenaWmWeeklyReturns by mutableStateOf<List<Double>>(emptyList())
+    var arenaWmLastRebalanceEquity by mutableStateOf(1000.0)
+    var arenaWmSignalText by mutableStateOf("بانتظار أول شموع يومية كاملة (31+ يومًا لكل عملة).")
+    var arenaWmWeightsText by mutableStateOf("نقد 100% حتى أول موازنة.")
+    var arenaWmStopped by mutableStateOf(false)
+    var arenaWmStopReason by mutableStateOf("")
+    private var lastWmFetchAttemptMs: Long = 0L
+    // ظل اتجاه 15د v2.8: إشارات وعدادات وأقرب إشارة بلا دخول رئيسي.
+    var trendShadowChecks by mutableStateOf(0)
+    var trendShadowNearest by mutableStateOf("لا مرشح اتجاه الآن.")
+    var activeSegment by mutableStateOf(SEGMENT_V23)
     private var tickCount: Int = 0
     private var orderSeq: Long = 0L
 
@@ -281,6 +302,35 @@ class BrainState(context: Context) {
             )
             save()
         }
+        // ترحيل v2.8 مرة واحدة «الأفضل علميًا»: بعد 78 صفقة اتجاه 15د
+        // بفوز 33.3% وعائد متوقع -$0.52 (يحتاج 40.8% للتعادل) أُوقف دخول
+        // الاتجاه في الحساب الرئيسي وصار ظلًا تعليميًا؛ المراكز المفتوحة
+        // تُدار حتى إغلاقها الطبيعي ولا تُحذف، والعتبات لا تتغير. أُضيف
+        // منافس حلبة خامس زخم أسبوعي بطيء بمعايير مسجلة مسبقًا.
+        // مقطع تجربة جديد منفصل العينة.
+        if (!prefs.getBoolean("v28_migrated", false)) {
+            prefs.edit().putBoolean("v28_migrated", true).apply()
+            trendEnabled = false
+            activeSegment = SEGMENT_V28
+            segmentStartMs = System.currentTimeMillis()
+            recordExperiment(
+                "ترحيل v2.8 — الأفضل علميًا",
+                "أُوقف دخول اتجاه 15د في الحساب الرئيسي وصار ظلًا تعليميًا بعد 78 صفقة " +
+                    "بفوز 33.3% وعائد متوقع -\$0.52 و51 وقفًا مقابل 26 هدفًا (يحتاج فوز " +
+                    "40.8% للتعادل)؛ المراكز المفتوحة تُدار حتى الإغلاق، لا تغيير عتبات. " +
+                    "أُضيف منافس حلبة خامس: زخم أسبوعي بطيء ورقي من 1000\$ بمعايير مسجلة " +
+                    "مسبقًا ومعايير إيقاف معلنة. مقطع تجربة جديد منفصل العينة، لا حافة مدّعاة."
+            )
+            log(
+                "مختبر v2.8",
+                "القرار الأفضل علميًا بعد تحليل الخسارة: اتجاه 15د ظل تعليمي — أُوقف " +
+                    "بعد 78 صفقة بلا حافة (فوز 33.3%، عائد متوقع -\$0.52). إشاراته وعداداته " +
+                    "وأقرب إشارة تستمر، والمراكز المفتوحة تُدار لوقف/هدف/انتهاء، وإعادة " +
+                    "تفعيله يدوية من الإعدادات وتبدأ مقطعًا جديدًا موثقًا. منافس الحلبة " +
+                    "الجديد زخم أسبوعي بطيء تجريبي بلا حافة مثبتة."
+            )
+            save()
+        }
         settingsSnapshot = settingsText()
     }
 
@@ -380,6 +430,10 @@ class BrainState(context: Context) {
         // مقطع v2.3 الواقعي منفصل عن الكلي حتى لا تختلط العينات.
         val seg = closed.filter { it.segment == SEGMENT_V23 }
         return listOf(
+            Stats.confidenceCard(
+                "مقطع v2.8 — ظل الاتجاه + زخم أسبوعي",
+                closed.filter { it.segment == SEGMENT_V28 }
+            ),
             Stats.confidenceCard("اتجاه 15د — مقطع v2.3 واقعي", seg.filter { it.engine == "اتجاه 15د" }),
             Stats.confidenceCard("اتجاه 15د تجريبي — الكلي", closed.filter { it.engine == "اتجاه 15د" }),
             Stats.confidenceCard("Lead-Lag (ظل) — الكلي", closed.filter { it.engine == "Lead-Lag" })
@@ -620,6 +674,20 @@ class BrainState(context: Context) {
         arenaHistLl = listOf(1000.0)
         arenaHistBasket = listOf(1000.0)
         arenaHistCash = listOf(1000.0)
+        arenaWmStartedMs = 0L
+        arenaWmCash = 1000.0
+        arenaWmQty = emptyMap()
+        arenaWmFees = 0.0
+        arenaWmHist = listOf(1000.0)
+        arenaWmLastRebalanceMs = 0L
+        arenaWmRebalances = 0
+        arenaWmWeeklyReturns = emptyList()
+        arenaWmLastRebalanceEquity = 1000.0
+        arenaWmSignalText = "بانتظار أول شموع يومية كاملة (31+ يومًا لكل عملة)."
+        arenaWmWeightsText = "نقد 100% حتى أول موازنة."
+        arenaWmStopped = false
+        arenaWmStopReason = ""
+        lastWmFetchAttemptMs = 0L
     }
 
     // إعادة بدء الحلبة وحدها من زرها؛ الحساب الرئيسي لا يُمس أبدًا.
@@ -648,7 +716,8 @@ class BrainState(context: Context) {
         arenaHistLl = listOf(1000.0)
         arenaHistBasket = listOf(arenaBasketEquity())
         arenaHistCash = listOf(1000.0)
-        arenaEvent("بدأت الحلبة: أربعة منافسين من 1000$ على نفس البيانات الحية")
+        arenaHistWmReset()
+        arenaEvent("بدأت الحلبة: خمسة منافسين من 1000$ على نفس البيانات الحية")
         log(
             "الحلبة",
             "بدأت الحلبة من 1000$ لكل منافس: اتجاه 15د فعلي مُطبّع من رصيد رئيسي " +
@@ -698,6 +767,218 @@ class BrainState(context: Context) {
         arenaHistLl = (arenaHistLl + max(0.0, arenaLlEquity())).takeLast(1440)
         arenaHistBasket = (arenaHistBasket + arenaBasketEquity()).takeLast(1440)
         arenaHistCash = (arenaHistCash + 1000.0).takeLast(1440)
+        arenaHistWmAppend()
+        arenaWmDrawdownKillCheck()
+    }
+
+    private fun arenaHistWmReset() {
+        if (arenaWmStartedMs == 0L) arenaWmHist = listOf(1000.0)
+    }
+
+    private fun arenaHistWmAppend() {
+        arenaWmHist = (arenaWmHist + arenaWmEquity()).takeLast(1440)
+    }
+
+    fun arenaWmEquity(): Double {
+        if (arenaWmStartedMs == 0L) return 1000.0
+        var sum = arenaWmCash
+        for ((sym, qty) in arenaWmQty) {
+            val price = exitQuote(sym, 1) ?: continue
+            sum += qty * price
+        }
+        return sum
+    }
+
+    // معيار إيقاف مسجل مسبقًا: أقصى تراجع 15% من القمة يوقف الزخم
+    // الأسبوعي ويحوّله نقدًا بتكاليف واقعية، ولا عودة تلقائية.
+    private fun arenaWmDrawdownKillCheck() {
+        if (arenaWmStartedMs == 0L || arenaWmStopped) return
+        val eq = arenaWmEquity()
+        val (_, _, dd) = arenaPeakAndDrawdown(arenaWmHist, eq)
+        if (dd >= 15.0) {
+            arenaWmSellAll("أقصى تراجع ${fmtNum(dd, 1)}% بلغ حد الإيقاف المسجل 15%")
+        }
+    }
+
+    private fun arenaWmSellAll(reason: String) {
+        var fees = 0.0
+        val newQty = HashMap(arenaWmQty)
+        for ((sym, qty) in arenaWmQty) {
+            if (qty <= 0.0) continue
+            val bid = ticks[sym]?.bid ?: exitQuote(sym, 1) ?: continue
+            val exec = bid * (1.0 - 5.0 / 10000.0)
+            val gross = qty * exec
+            val fee = gross * TAKER_FEE_RATE
+            arenaWmCash += gross - fee
+            fees += fee + qty * bid * 5.0 / 10000.0
+            newQty[sym] = 0.0
+        }
+        arenaWmQty = newQty.filterValues { it > 0.0 }
+        arenaWmFees += fees
+        arenaWmStopped = true
+        arenaWmStopReason = reason
+        arenaWmWeightsText = "نقد 100% — موقوف بمعيار إيقاف مسجل مسبقًا."
+        arenaEvent("أُوقف الزخم الأسبوعي: $reason — حُوّل نقدًا")
+        log(
+            "حلبة زخم أسبوعي",
+            "أُوقف منافس الزخم الأسبوعي بمعيار إيقاف مسجل مسبقًا: $reason. " +
+                "بِيعت المراكز عند bid مع انزلاق 5bp ورسم taker 0.10%، " +
+                "والرصيد الآن ${fmtMoney(arenaWmEquity())}. لا عودة تلقائية؛ " +
+                "إعادة بدء الحلبة وحدها تعيده. الحساب الرئيسي لم يتأثر."
+        )
+        save()
+    }
+
+    // زخم أسبوعي بطيء v2.8 — معايير مسجلة مسبقًا قبل أي نتيجة:
+    // شموع يومية مغلقة، تأهيل: عائد 28 يومًا >0 وعائد 14 يومًا >0
+    // والسعر فوق متوسط 30 يومًا (فلتر اتجاه شهري). أوزان متساوية
+    // للمؤهلين بسقف 40% للعملة والباقي نقد؛ لا مؤهل = نقد كامل.
+    // إعادة موازنة كل 7 أيام فقط، بتكاليف رسم taker 0.10% + انزلاق
+    // 5bp على الجزء المتداول فقط. إيقاف: تراجع 15%، أو بعد 12 أسبوعًا
+    // مكتملًا حد فترة ثقة متوسط العائد الأسبوعي الأعلى تحت الصفر.
+    suspend fun arenaWeeklyStep() {
+        if (arenaStartMs == 0L || arenaWmStopped) return
+        val now = System.currentTimeMillis()
+        val due = arenaWmStartedMs == 0L ||
+            now - arenaWmLastRebalanceMs >= 7L * 86_400_000L
+        if (!due) return
+        if (now - lastWmFetchAttemptMs < 3_600_000L) return
+        lastWmFetchAttemptMs = now
+        val fetched = try {
+            coroutineScope {
+                SYMBOLS.map { sym ->
+                    async(Dispatchers.IO) {
+                        try {
+                            sym to MarketData.fetchCandlesInterval(sym, "1d", 60)
+                        } catch (e: Exception) {
+                            sym to null
+                        }
+                    }
+                }.map { it.await() }
+            }
+        } catch (e: Exception) {
+            return
+        }
+        val daily = HashMap<String, List<Candle>>()
+        for ((sym, list) in fetched) {
+            if (list == null || list.size < 31) {
+                arenaWmSignalText =
+                    "بيانات يومية غير كاملة بعد ($sym)؛ يبقى نقدًا ويعيد المحاولة بعد ساعة."
+                return
+            }
+            daily[sym] = list
+        }
+        if (arenaWmStartedMs == 0L) {
+            arenaWmStartedMs = now
+            arenaWmCash = 1000.0
+            arenaWmQty = emptyMap()
+            arenaWmHist = listOf(1000.0)
+            arenaWmLastRebalanceEquity = 1000.0
+            arenaEvent("بدأ الزخم الأسبوعي من 1000$ عند أول شموع يومية كاملة")
+            log(
+                "حلبة زخم أسبوعي",
+                "بدأ منافس الزخم الأسبوعي البطيء من 1000\$ عند أول شموع يومية كاملة " +
+                    "(31+ يومًا لكل عملة، Binance Vision واحتياطي Coinbase بلا مفتاح). " +
+                    "تجريبي بلا حافة مثبتة، ومعاييره وإيقافه معلنة في الحلبة."
+            )
+        } else {
+            val eqNow = arenaWmEquity()
+            if (arenaWmLastRebalanceEquity > 0.0) {
+                val weekRet = (eqNow / arenaWmLastRebalanceEquity - 1.0) * 100.0
+                arenaWmWeeklyReturns = (arenaWmWeeklyReturns + weekRet).takeLast(260)
+            }
+            arenaWmLastRebalanceEquity = eqNow
+            if (arenaWmWeeklyReturns.size >= 12) {
+                val n = arenaWmWeeklyReturns.size
+                val mean = arenaWmWeeklyReturns.average()
+                var varSum = 0.0
+                for (r in arenaWmWeeklyReturns) varSum += (r - mean) * (r - mean)
+                val sd = kotlin.math.sqrt(varSum / max(1, n - 1))
+                val upper = mean + 1.96 * sd / kotlin.math.sqrt(n.toDouble())
+                if (upper < 0.0) {
+                    arenaWmSellAll(
+                        "بعد $n أسبوعًا حد فترة ثقة متوسط العائد الأسبوعي الأعلى " +
+                            "${fmtNum(upper, 2)}% تحت الصفر"
+                    )
+                    return
+                }
+            }
+        }
+        val qualified = ArrayList<String>()
+        val signalParts = ArrayList<String>()
+        for (sym in SYMBOLS) {
+            val closes = daily[sym]!!.map { it.close }
+            val last = closes.last()
+            val ret14 = (last / closes[closes.size - 15] - 1.0) * 100.0
+            val ret28 = (last / closes[closes.size - 29] - 1.0) * 100.0
+            val sma30 = closes.takeLast(30).average()
+            val ok = ret28 > 0.0 && ret14 > 0.0 && last > sma30
+            if (ok) qualified.add(sym)
+            signalParts.add(
+                "$sym زخم28 ${fmtNum(ret28, 1)}%/14 ${fmtNum(ret14, 1)}%" +
+                    if (ok) " ✓" else ""
+            )
+        }
+        arenaWmSignalText = signalParts.joinToString("، ")
+        val weight = if (qualified.isEmpty()) 0.0
+        else min(0.40, 1.0 / qualified.size)
+        val eq = arenaWmEquity()
+        var fees = 0.0
+        val newQty = HashMap(arenaWmQty)
+        // البيع أولًا لتمويل الشراء، ثم الشراء عند ask.
+        for (sym in SYMBOLS) {
+            val qty = newQty[sym] ?: 0.0
+            if (qty <= 0.0) continue
+            val bid = ticks[sym]?.bid ?: exitQuote(sym, 1) ?: continue
+            val target = if (sym in qualified) eq * weight else 0.0
+            val currentValue = qty * bid
+            if (currentValue - target > 1.0) {
+                val sellQty = min(qty, (currentValue - target) / bid)
+                val exec = bid * (1.0 - 5.0 / 10000.0)
+                val gross = sellQty * exec
+                val fee = gross * TAKER_FEE_RATE
+                arenaWmCash += gross - fee
+                fees += fee + sellQty * bid * 5.0 / 10000.0
+                newQty[sym] = qty - sellQty
+            }
+        }
+        for (sym in qualified) {
+            val ask = ticks[sym]?.ask ?: candles[sym]?.lastOrNull()?.close ?: continue
+            val bid = ticks[sym]?.bid ?: ask
+            val currentValue = (newQty[sym] ?: 0.0) * bid
+            val delta = eq * weight - currentValue
+            if (delta > 1.0) {
+                val spend = min(delta, max(0.0, arenaWmCash))
+                if (spend <= 1.0) continue
+                val exec = ask * (1.0 + 5.0 / 10000.0)
+                val fee = spend * TAKER_FEE_RATE
+                val addQty = (spend - fee) / exec
+                arenaWmCash -= spend
+                fees += fee + spend * 5.0 / 10000.0
+                newQty[sym] = (newQty[sym] ?: 0.0) + addQty
+            }
+        }
+        arenaWmQty = newQty.filterValues { it > 0.0 }
+        arenaWmFees += fees
+        arenaWmRebalances += 1
+        arenaWmLastRebalanceMs = now
+        arenaWmLastRebalanceEquity = arenaWmEquity()
+        arenaWmWeightsText = if (qualified.isEmpty()) {
+            "نقد 100% — لا عملة اجتازت زخم 28/14 يومًا وفلتر متوسط 30 يومًا."
+        } else {
+            qualified.joinToString("، ") { "$it ${fmtNum(weight * 100, 0)}%" } +
+                "، نقد ${fmtNum((1.0 - weight * qualified.size) * 100, 0)}%"
+        }
+        arenaEvent("موازنة زخم أسبوعي #${arenaWmRebalances}: ${arenaWmWeightsText}")
+        log(
+            "حلبة زخم أسبوعي",
+            "إعادة موازنة أسبوعية #${arenaWmRebalances} بمعايير مسجلة مسبقًا: " +
+                "$arenaWmSignalText. الأوزان: $arenaWmWeightsText. تكاليف الموازنة " +
+                "${fmtMoney(fees)} (رسم taker 0.10% + انزلاق 5bp على المتداول فقط)، " +
+                "الرصيد ${fmtMoney(arenaWmEquity())}. تجريبي بلا حافة مثبتة؛ " +
+                "الموازنة التالية بعد 7 أيام. الحساب الرئيسي لم يتأثر."
+        )
+        save()
     }
 
     private fun arenaAccrueBorrow() {
@@ -904,6 +1185,10 @@ class BrainState(context: Context) {
         val (trendPeak, trendGive, trendDd) = arenaPeakAndDrawdown(arenaHistTrend, trendEq)
         val (llPeak, llGive, llDd) = arenaPeakAndDrawdown(arenaHistLl, llEq)
         val (basketPeak, basketGive, basketDd) = arenaPeakAndDrawdown(arenaHistBasket, basketEq)
+        val wmEq = arenaWmEquity()
+        val wmWins = arenaWmWeeklyReturns.count { it > 0.0 }
+        val (wmLow, wmHigh) = Stats.wilsonInterval(wmWins, arenaWmWeeklyReturns.size)
+        val (wmPeak, wmGive, wmDd) = arenaPeakAndDrawdown(arenaWmHist, wmEq)
 
         val breakerBlocks = audit.count {
             arenaStartMs > 0L && it.time >= arenaStartMs &&
@@ -927,6 +1212,8 @@ class BrainState(context: Context) {
         } else 0.0
 
         val trendStatus = when {
+            !trendEnabled -> "موقوف بقاطع" to
+                "ظل تعليمي — أُوقف بعد 78 صفقة بلا حافة؛ المفتوح يُدار حتى الإغلاق"
             killSwitch -> "موقوف بقاطع" to "زر الإيقاف الفوري مفعّل"
             dailyHalted -> "موقوف بقاطع" to "حد الخسارة اليومي 2%"
             entryBlockReason() != null -> "موقوف بقاطع" to (entryBlockReason() ?: "")
@@ -942,7 +1229,8 @@ class BrainState(context: Context) {
         val rows = listOf(
             ArenaRow(
                 id = "trend", name = "اتجاه 15د — حسابك الفعلي",
-                desc = "محركك الحالي نفسه، مُطبّعًا لبداية 1000$",
+                desc = if (trendEnabled) "محركك الحالي نفسه، مُطبّعًا لبداية 1000$"
+                else "ظل تعليمي — أُوقف بعد 78 صفقة بلا حافة؛ مرآة حسابك مُطبّعة",
                 equity = trendEq, returnPct = (trendEq - 1000.0) / 10.0,
                 trades = trendTrades.size, wins = trendWins, hasWinRate = true,
                 winRatePct = if (trendTrades.isEmpty()) 0.0
@@ -1014,6 +1302,39 @@ class BrainState(context: Context) {
                 lastTradesText = ""
             ),
             ArenaRow(
+                id = "weekly", name = "زخم أسبوعي بطيء — تجريبي",
+                desc = "زخم 28/14 يومًا + فلتر متوسط 30 يومًا، موازنة أسبوعية، بلا حافة مثبتة",
+                equity = wmEq, returnPct = (wmEq - 1000.0) / 10.0,
+                trades = arenaWmWeeklyReturns.size, wins = wmWins,
+                hasWinRate = arenaWmWeeklyReturns.isNotEmpty(),
+                winRatePct = if (arenaWmWeeklyReturns.isEmpty()) 0.0
+                else wmWins * 100.0 / arenaWmWeeklyReturns.size,
+                winLowPct = wmLow, winHighPct = wmHigh,
+                peak = wmPeak, givebackPct = wmGive, maxDrawdownPct = wmDd,
+                feesPaid = arenaWmFees,
+                status = if (arenaWmStopped) "موقوف بقاطع" else "نشط",
+                statusReason = when {
+                    arenaWmStopped -> arenaWmStopReason
+                    arenaWmStartedMs == 0L -> "بانتظار أول شموع يومية كاملة"
+                    else -> "موازنات ${arenaWmRebalances}، التالية بعد 7 أيام من آخر موازنة"
+                },
+                tags = listOf(
+                    "معايير مسجلة مسبقًا: رابحون فقط بسقف 40% والباقي نقد",
+                    "إيقاف مسجل: تراجع 15% أو فترة ثقة سالبة بعد 12 أسبوعًا",
+                    arenaWmSignalText
+                ),
+                history = arenaWmHist,
+                openText = "الأوزان الآن: $arenaWmWeightsText",
+                lastTradesText = if (arenaWmWeeklyReturns.isEmpty()) {
+                    "لا أسبوع مكتمل بعد — الحكم بعد عينة أسابيع لا أيام."
+                } else {
+                    "عوائد الأسابيع المكتملة: " +
+                        arenaWmWeeklyReturns.takeLast(4).reversed()
+                            .joinToString("، ") { fmtNum(it, 2) + "%" }
+                },
+                tradesLabel = "أسابيع مكتملة"
+            ),
+            ArenaRow(
                 id = "cash", name = "نقد بلا تداول",
                 desc = "مرجع الأمان: لا مخاطرة ولا عائد",
                 equity = 1000.0, returnPct = 0.0,
@@ -1033,7 +1354,7 @@ class BrainState(context: Context) {
 
     fun arenaText(): String {
         val builder = StringBuilder()
-        builder.append("الحلبة Arena — أربعة منافسين ورقيين من 1000$ بنفس لحظة البدء\n")
+        builder.append("الحلبة Arena — خمسة منافسين ورقيين من 1000$ بنفس لحظة البدء\n")
         if (arenaStartMs == 0L) {
             builder.append("لم تبدأ بعد (بانتظار أول بيانات كاملة).\n")
             return builder.toString()
@@ -1041,7 +1362,7 @@ class BrainState(context: Context) {
         for ((index, row) in arenaStandings().withIndex()) {
             builder.append("#").append(index + 1).append(" ").append(row.name)
                 .append(": ").append(fmtMoney(row.equity))
-                .append(" (").append(fmtNum(row.returnPct, 2)).append("%)، صفقات ")
+                .append(" (").append(fmtNum(row.returnPct, 2)).append("%)، ").append(row.tradesLabel).append(" ")
                 .append(row.trades).append("، فوز ").append(fmtNum(row.winRatePct, 1))
                 .append("% ويلسون [").append(fmtNum(row.winLowPct, 1)).append("، ")
                 .append(fmtNum(row.winHighPct, 1)).append("]، أعلى رصيد ")
@@ -1145,6 +1466,7 @@ class BrainState(context: Context) {
                 evaluateTrendEntries()
             }
             arenaStep(newMinuteCandle)
+            arenaWeeklyStep()
             equityHistory = (equityHistory + equity()).takeLast(1000)
             save()
         } catch (e: Exception) {
@@ -1327,7 +1649,7 @@ class BrainState(context: Context) {
             entryTime = now, expiryTime = now + expiryMin * 60_000L,
             stopPrice = roundPrice(execPrice * (1.0 - direction * stopPct)),
             takePrice = roundPrice(execPrice * (1.0 + direction * stopPct * takeMult)),
-            reason = fullReason, segment = SEGMENT_V23, refPrice = refPrice,
+            reason = fullReason, segment = activeSegment, refPrice = refPrice,
             bid = bid, ask = ask, spreadBp = spreadBp, slipBp = slipBp,
             marginReserved = if (direction > 0) filled else filled * 0.5,
             lastBorrowMs = now
@@ -1442,8 +1764,50 @@ class BrainState(context: Context) {
         }
     }
 
+    // إعادة تفعيل/إيقاف اتجاه 15د يدويًا: كل تغيير يبدأ مقطع تجربة
+    // جديدًا موثقًا بسجل التجارب، ولا يغيّر أي عتبة.
+    fun setTrendEnabled(value: Boolean) {
+        if (value == trendEnabled) return
+        trendEnabled = value
+        activeSegment = if (value) "مقطع إعادة تفعيل اتجاه 15د " +
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        else SEGMENT_V28
+        segmentStartMs = System.currentTimeMillis()
+        recordExperiment(
+            if (value) "إعادة تفعيل اتجاه 15د" else "إيقاف اتجاه 15د ظلًا",
+            if (value) {
+                "أعاد Abd تفعيل دخول اتجاه 15د يدويًا رغم سجل 78 صفقة بلا حافة؛ " +
+                    "مقطع تجربة جديد منفصل العينة، العتبات كما هي."
+            } else {
+                "أوقف Abd دخول اتجاه 15د يدويًا وصار ظلًا تعليميًا؛ " +
+                    "المراكز المفتوحة تُدار حتى الإغلاق."
+            }
+        )
+        log(
+            "اتجاه 15د",
+            if (value) "أُعيد تفعيل دخول اتجاه 15د يدويًا — مقطع تجربة جديد موثق، بلا حافة مثبتة."
+            else "أُوقف دخول اتجاه 15د يدويًا — ظل تعليمي، والمفتوح يُدار حتى الإغلاق."
+        )
+        settingsSnapshot = settingsText()
+        save()
+    }
+
     private fun evaluateTrendEntries() {
-        if (!trendEnabled || killSwitch || dailyHalted || !autoTrade) return
+        if (!trendEnabled) {
+            // ظل تعليمي v2.8: الإشارات والعدادات وأقرب إشارة تستمر،
+            // ولا دخول في الحساب الرئيسي أبدًا ما دام المفتاح مطفأ.
+            trendShadowChecks += 1
+            val candidate = trendSignals.firstOrNull { it.direction != 0 }
+            trendShadowNearest = if (candidate == null) {
+                "لا مرشح اتجاه الآن (فحوص ظل: $trendShadowChecks)."
+            } else {
+                "أقرب مرشح ظل: ${candidate.symbol} " +
+                    "${if (candidate.direction > 0) "شراء" else "بيع"} زخم ساعتين " +
+                    "${fmtNum(candidate.rocPct, 2)}% — لن يُنفذ (ظل). فحوص ظل: $trendShadowChecks."
+            }
+            return
+        }
+        if (killSwitch || dailyHalted || !autoTrade) return
         val block = entryBlockReason()
         if (block != null) {
             logBreaker("قواطع المخاطر", "مُنع مركز اتجاه جديد: $block")
@@ -1862,12 +2226,12 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.7 arena paper lab")
+        root.put("app", "Trading Brain v2.8 shadow trend + weekly momentum arena paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
         root.put("drawdownFromPeakPct", drawdownFromPeakPct())
-        root.put("segment", SEGMENT_V23)
+        root.put("segment", activeSegment)
         root.put("segmentStartMs", segmentStartMs)
         root.put("cashAvailable", cashAvailable())
         root.put("marginReserved", marginReserved())
@@ -2108,6 +2472,23 @@ class BrainState(context: Context) {
             root.put("arenaHistLl", histJson(arenaHistLl))
             root.put("arenaHistBasket", histJson(arenaHistBasket))
             root.put("arenaHistCash", histJson(arenaHistCash))
+            root.put("activeSegment", activeSegment)
+            root.put("trendShadowChecks", trendShadowChecks)
+            root.put("arenaWmStartedMs", arenaWmStartedMs)
+            root.put("arenaWmCash", arenaWmCash)
+            val wmQtyObj = JSONObject()
+            for ((sym, qty) in arenaWmQty) wmQtyObj.put(sym, qty)
+            root.put("arenaWmQty", wmQtyObj)
+            root.put("arenaWmFees", arenaWmFees)
+            root.put("arenaWmHist", histJson(arenaWmHist))
+            root.put("arenaWmLastRebalanceMs", arenaWmLastRebalanceMs)
+            root.put("arenaWmRebalances", arenaWmRebalances)
+            root.put("arenaWmWeeklyReturns", histJson(arenaWmWeeklyReturns))
+            root.put("arenaWmLastRebalanceEquity", arenaWmLastRebalanceEquity)
+            root.put("arenaWmSignalText", arenaWmSignalText)
+            root.put("arenaWmWeightsText", arenaWmWeightsText)
+            root.put("arenaWmStopped", arenaWmStopped)
+            root.put("arenaWmStopReason", arenaWmStopReason)
             prefs.edit()
                 .putString("state_json", root.toString())
                 .putBoolean("background_enabled", backgroundEnabled)
@@ -2336,6 +2717,37 @@ class BrainState(context: Context) {
             arenaHistLl = loadHist("arenaHistLl")
             arenaHistBasket = loadHist("arenaHistBasket")
             arenaHistCash = loadHist("arenaHistCash")
+            activeSegment = root.optString("activeSegment", SEGMENT_V23)
+            trendShadowChecks = root.optInt("trendShadowChecks", 0)
+            arenaWmStartedMs = root.optLong("arenaWmStartedMs", 0L)
+            arenaWmCash = root.optDouble("arenaWmCash", 1000.0)
+            val wmQtyObj = root.optJSONObject("arenaWmQty")
+            if (wmQtyObj != null) {
+                val loadedWmQty = HashMap<String, Double>()
+                val wmKeys = wmQtyObj.keys()
+                while (wmKeys.hasNext()) {
+                    val sym = wmKeys.next()
+                    loadedWmQty[sym] = wmQtyObj.optDouble(sym, 0.0)
+                }
+                arenaWmQty = loadedWmQty
+            }
+            arenaWmFees = root.optDouble("arenaWmFees", 0.0)
+            arenaWmHist = loadHist("arenaWmHist")
+            arenaWmLastRebalanceMs = root.optLong("arenaWmLastRebalanceMs", 0L)
+            arenaWmRebalances = root.optInt("arenaWmRebalances", 0)
+            val wmRetArr = root.optJSONArray("arenaWmWeeklyReturns")
+            if (wmRetArr != null) {
+                val loadedWmRet = ArrayList<Double>()
+                for (i in 0 until wmRetArr.length()) loadedWmRet.add(wmRetArr.optDouble(i, 0.0))
+                arenaWmWeeklyReturns = loadedWmRet
+            }
+            arenaWmLastRebalanceEquity = root.optDouble("arenaWmLastRebalanceEquity", 1000.0)
+            arenaWmSignalText = root.optString(
+                "arenaWmSignalText", "بانتظار أول شموع يومية كاملة (31+ يومًا لكل عملة)."
+            )
+            arenaWmWeightsText = root.optString("arenaWmWeightsText", "نقد 100% حتى أول موازنة.")
+            arenaWmStopped = root.optBoolean("arenaWmStopped", false)
+            arenaWmStopReason = root.optString("arenaWmStopReason", "")
         } catch (e: Exception) {
             status = "تعذر قراءة الحالة المحفوظة؛ بدأ التطبيق بحساب ورقي جديد 1000$."
         }

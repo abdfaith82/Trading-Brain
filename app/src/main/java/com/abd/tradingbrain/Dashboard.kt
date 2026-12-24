@@ -557,7 +557,7 @@ private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Mo
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} • v2.7 • ${fmtTime(state.lastUpdate)}",
+                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} • v2.8 • ${fmtTime(state.lastUpdate)}",
                 fontSize = 9.sp, lineHeight = 11.sp, fontFamily = FontFamily.Monospace,
                 color = McMuted, maxLines = 1
             )
