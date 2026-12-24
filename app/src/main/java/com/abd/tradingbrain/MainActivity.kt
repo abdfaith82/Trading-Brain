@@ -856,7 +856,7 @@ fun SettingsSection(state: BrainState) {
             )
             Switch(
                 checked = state.trendEnabled,
-                onCheckedChange = { value -> state.setTrendEnabled(value) }
+                onCheckedChange = { value -> state.updateTrendEnabled(value) }
             )
         }
         Text(

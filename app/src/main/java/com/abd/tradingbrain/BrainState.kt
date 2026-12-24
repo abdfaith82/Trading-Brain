@@ -1766,7 +1766,7 @@ class BrainState(context: Context) {
 
     // إعادة تفعيل/إيقاف اتجاه 15د يدويًا: كل تغيير يبدأ مقطع تجربة
     // جديدًا موثقًا بسجل التجارب، ولا يغيّر أي عتبة.
-    fun setTrendEnabled(value: Boolean) {
+    fun updateTrendEnabled(value: Boolean) {
         if (value == trendEnabled) return
         trendEnabled = value
         activeSegment = if (value) "مقطع إعادة تفعيل اتجاه 15د " +
