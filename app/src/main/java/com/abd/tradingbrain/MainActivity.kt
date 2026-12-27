@@ -152,7 +152,8 @@ fun TradingBrainApp() {
                         onOpenSections = { showSections = true },
                         onRefresh = { scope.launch { state.refresh() } },
                         onOpenLog = { logView = Pair("audit", true) },
-                        onOpenArena = { showArena = true }
+                        onOpenArena = { showArena = true },
+                        onOpenOrders = { logView = Pair("orders", true) }
                     )
                 } else Column(
                     modifier = Modifier
@@ -323,6 +324,12 @@ fun TradingBrainApp() {
                     StatsSection(state = state)
                     ConfidenceSection(state = state)
                     BreakersSection(state = state)
+                    RejectionSection(state = state)
+                    AgentResultsSection(state = state)
+                    OrdersSection(
+                        state = state,
+                        onOpenLog = { atEnd -> logView = Pair("orders", atEnd) }
+                    )
 
                     SectionCard(title = "الاختبار الرجعي (Backtest)") {
                         Text(
@@ -1364,6 +1371,116 @@ fun DisclosuresSection() {
     }
 }
 
+// سجل الرفض والقمع v2.9: أعداد حقيقية وأسباب مصنفة برموز عربية.
+@Composable
+fun RejectionSection(state: BrainState) {
+    SectionCard(title = "🚫 سجل الرفض — قمع الفحص") {
+        Text(
+            text = "قمع: إشارات ممسوحة ${state.funnelScanned} ← مرشحون " +
+                "${state.funnelCandidates} ← اجتازوا العتبات ${state.funnelPassed} ← " +
+                "منفذون ${state.funnelExecuted} / مرفوضون ${state.rejectTotal()}",
+            fontSize = 13.sp, color = TextColor, fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        val reasons = listOf(
+            "نبضة ضعيفة" to state.rejectImpulse,
+            "ارتباط ضعيف" to state.rejectCorr,
+            "حافة سالبة" to state.rejectEdge,
+            "قاطع عنقود" to state.rejectCluster,
+            "حد يومي" to state.rejectDaily,
+            "بيانات قديمة" to state.rejectStale,
+            "سيولة/تنفيذ جزئي" to state.rejectLiquidity,
+            "ظل تعليمي" to state.rejectShadow,
+            "أخرى" to state.rejectOther
+        )
+        for (pair in reasons.chunked(3)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((name, count) in pair) {
+                    StatBox(label = name, value = "$count", modifier = Modifier.weight(1f))
+                }
+                repeat(3 - pair.size) { Spacer(modifier = Modifier.weight(1f)) }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+        Text(
+            text = "آخر أمثلة رفض:",
+            fontSize = 12.sp, color = MutedColor, fontWeight = FontWeight.Bold
+        )
+        if (state.lastRejectExamples.isEmpty()) {
+            Text(
+                text = "لا أمثلة بعد — يبدأ التصنيف مع أول فحص بعد v2.9، " +
+                    "والعدادات القديمة (نبضة/ارتباط/حافة) محفوظة من قبل.",
+                fontSize = 12.sp, color = MutedColor
+            )
+        } else {
+            for (ex in state.lastRejectExamples.takeLast(8).reversed()) {
+                Text(text = ex, fontSize = 12.sp, color = MutedColor)
+            }
+        }
+        Text(
+            text = "الرفض هنا نجاح قياس لا فشل: كل إشارة ضعيفة تُرفض بسبب مكتوب " +
+                "بدل أن تتحول لصفقة خاسرة. اتجاه وLead-Lag ظل بالحساب الرئيسي.",
+            fontSize = 12.sp, color = AmberColor
+        )
+    }
+}
+
+// بطاقة نتيجة لكل وكيل/منافس v2.9 من صفقاته المغلقة الفعلية.
+@Composable
+fun AgentResultsSection(state: BrainState) {
+    SectionCard(title = "🏅 بطاقات نتائج الوكلاء والمنافسين") {
+        for (card in state.agentResultCards()) {
+            Text(
+                text = card.name,
+                fontSize = 13.sp, color = TextColor, fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (card.trades == 0) {
+                    "لا صفقات مغلقة بعد — رسوم ${fmtMoney(card.fees)}"
+                } else {
+                    "صفقات ${card.trades} (فوز ${card.wins} / خسارة ${card.losses}، " +
+                        "ويلسون 95%: ${fmtNum(card.winLowPct, 1)}–${fmtNum(card.winHighPct, 1)}%) — " +
+                        "ربح مغلق ${fmtMoney(card.closedPnl)} — أفضل ${fmtMoney(card.best)} — " +
+                        "أسوأ ${fmtMoney(card.worst)} — رسوم ${fmtMoney(card.fees)}" +
+                        if (card.trades < 30) " — عينة صغيرة، ضجيج" else ""
+                },
+                fontSize = 12.sp, color = MutedColor
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+// سجل أوامر v2.9: منفذ/جزئي/مرفوض/متخطى مع السبب، وزران للبداية/النهاية.
+@Composable
+fun OrdersSection(state: BrainState, onOpenLog: (Boolean) -> Unit = {}) {
+    SectionCard(title = "🧾 سجل الأوامر — منفذ ومتخطى وفاشل") {
+        Text(
+            text = "مرسلة ${state.ordersSent} — منفذة/جزئية ${state.ordersFilled} — " +
+                "مرفوضة ${state.ordersRejected} — متخطاة ${state.ordersSkipped} " +
+                "(قاطع/ظل قبل الإرسال). آخر ${state.orders.size} أمرًا محفوظة.",
+            fontSize = 13.sp, color = TextColor
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (state.orders.isEmpty()) {
+            Text(text = "لا أوامر مسجلة بعد.", fontSize = 12.sp, color = MutedColor)
+        } else {
+            for (o in state.orders.takeLast(6).reversed()) {
+                Text(
+                    text = "${fmtTime(o.sentMs)} ${o.side} ${o.symbol} [${o.status}] " +
+                        "${fmtMoney(o.filledNotional)}/${fmtMoney(o.requestedNotional)} — ${o.note}",
+                    fontSize = 12.sp, color = MutedColor
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        LogNavButtons(total = state.orders.size + 1, onOpenLog = onOpenLog)
+    }
+}
+
 // أزرار تنقّل السجل (v2.5): بداية/نهاية بضغطة واحدة.
 @Composable
 fun LogNavButtons(total: Int, onOpenLog: (Boolean) -> Unit) {
@@ -1398,10 +1515,22 @@ fun FullLogScreen(
     onBack: () -> Unit
 ) {
     val isAudit = kind == "audit"
-    val lines: List<String> = if (isAudit) {
-        state.audit.map { entry -> "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}" }
-    } else {
-        state.experiments.map { entry -> "${fmtTime(entry.time)} [${entry.kind}] ${entry.detail}" }
+    val lines: List<String> = when (kind) {
+        "audit" -> state.audit.map { entry ->
+            "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}"
+        }
+        "orders" -> listOf(
+            "مرسلة ${state.ordersSent}، منفذة/جزئية ${state.ordersFilled}، " +
+                "مرفوضة ${state.ordersRejected}، متخطاة ${state.ordersSkipped}"
+        ) + state.orders.map { o ->
+            "${fmtTime(o.sentMs)} #${o.id} ${o.side} ${o.symbol} [${o.status}] " +
+                "مطلوب ${fmtMoney(o.requestedNotional)} منفذ ${fmtMoney(o.filledNotional)} " +
+                "@ ${fmtPrice(o.execPrice)} سبريد ${fmtNum(o.spreadBp, 1)}bp " +
+                "انزلاق ${fmtNum(o.slipBp, 1)}bp رسم ${fmtMoney(o.fee)} — ${o.note}"
+        }
+        else -> state.experiments.map { entry ->
+            "${fmtTime(entry.time)} [${entry.kind}] ${entry.detail}"
+        }
     }
     val listState = rememberLazyListState()
     val logScope = rememberCoroutineScope()
@@ -1427,7 +1556,11 @@ fun FullLogScreen(
                 Text(text = "← رجوع")
             }
             Text(
-                text = if (isAudit) "سجل التدقيق الكامل" else "سجل التجارب الكامل",
+                text = when (kind) {
+                    "audit" -> "سجل التدقيق الكامل"
+                    "orders" -> "سجل الأوامر الكامل"
+                    else -> "سجل التجارب الكامل"
+                },
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = TextColor,

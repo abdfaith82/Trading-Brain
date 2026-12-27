@@ -59,6 +59,20 @@ data class OrderRecord(
     val note: String
 )
 
+// بطاقة نتيجة وكيل/منافس v2.9 من صفقاته المغلقة الفعلية.
+data class AgentResult(
+    val name: String,
+    val trades: Int,
+    val wins: Int,
+    val losses: Int,
+    val closedPnl: Double,
+    val best: Double,
+    val worst: Double,
+    val fees: Double,
+    val winLowPct: Double,
+    val winHighPct: Double
+)
+
 data class LiveEvent(
     val timeMs: Long,
     val agent: String,

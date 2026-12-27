@@ -118,6 +118,21 @@ class BrainState(context: Context) {
     var arenaWmStopReason by mutableStateOf("")
     private var lastWmFetchAttemptMs: Long = 0L
     // ظل اتجاه 15د v2.8: إشارات وعدادات وأقرب إشارة بلا دخول رئيسي.
+    // سجل الرفض والقمع v2.9 (عرض وقياس فقط): فحص→مرشح→مجتاز→منفذ/مرفوض
+    // بأعداد حقيقية من المحركات الحالية، وأسباب مصنفة برموز عربية.
+    // لا أثر لهذه العدادات على أي قرار تداول أو عتبة أو قاطع.
+    var funnelScanned by mutableStateOf(0)
+    var funnelCandidates by mutableStateOf(0)
+    var funnelPassed by mutableStateOf(0)
+    var funnelExecuted by mutableStateOf(0)
+    var rejectCluster by mutableStateOf(0)
+    var rejectDaily by mutableStateOf(0)
+    var rejectStale by mutableStateOf(0)
+    var rejectLiquidity by mutableStateOf(0)
+    var rejectShadow by mutableStateOf(0)
+    var ordersSkipped by mutableStateOf(0)
+    var fetchLatencyMs by mutableStateOf(0L)
+    var lastRejectExamples by mutableStateOf<List<String>>(emptyList())
     var trendShadowChecks by mutableStateOf(0)
     var trendShadowNearest by mutableStateOf("لا مرشح اتجاه الآن.")
     var activeSegment by mutableStateOf(SEGMENT_V23)
@@ -328,6 +343,28 @@ class BrainState(context: Context) {
                     "وأقرب إشارة تستمر، والمراكز المفتوحة تُدار لوقف/هدف/انتهاء، وإعادة " +
                     "تفعيله يدوية من الإعدادات وتبدأ مقطعًا جديدًا موثقًا. منافس الحلبة " +
                     "الجديد زخم أسبوعي بطيء تجريبي بلا حافة مثبتة."
+            )
+            save()
+        }
+        // ترحيل v2.9 مرة واحدة: سجل رفض مصنف وقمع فحص وبطاقات نتائج
+        // وسجل أوامر يشمل المتخطى/الفاشل وشريط حالة دائم. عرض وقياس فقط —
+        // لا تغيير منطق تداول/عتبات/قواطع/حلبة/زخم أسبوعي، والبيانات لا تُمس.
+        if (!prefs.getBoolean("v29_migrated", false)) {
+            prefs.edit().putBoolean("v29_migrated", true).apply()
+            recordExperiment(
+                "ترحيل v2.9",
+                "سجل رفض مصنف بأسباب عربية وقمع فحص→مرشح→مجتاز→منفذ/مرفوض، " +
+                    "بطاقة نتيجة لكل وكيل/منافس، سجل أوامر يشمل المتخطى/الفاشل/الجزئي، " +
+                    "وشريط حالة دائم بساعة جلسة وكمون جلب وعداد إشارات — عرض وقياس فقط، " +
+                    "لا تغيير تداول، واتجاه وLead-Lag يبقيان ظلًا بالحساب الرئيسي."
+            )
+            log(
+                "مختبر v2.9",
+                "أُضيف سجل الرفض: كل إشارة ممسوحة تُصنف سبب رفضها برمز عربي " +
+                    "(نبضة ضعيفة، ارتباط ضعيف، حافة سالبة، قاطع عنقود، حد يومي، " +
+                    "بيانات قديمة، سيولة/تنفيذ جزئي، ظل تعليمي) مع قمع أعداد حقيقي " +
+                    "وبطاقة نتيجة لكل وكيل وسجل أوامر يشمل المتخطى والفاشل. " +
+                    "قياس وعرض فقط، لا تغيير في التداول."
             )
             save()
         }
@@ -545,6 +582,98 @@ class BrainState(context: Context) {
 
     fun log(agent: String, text: String) {
         audit = (audit + AuditEntry(System.currentTimeMillis(), agent, text)).takeLast(500)
+    }
+
+    // تصنيف رفض v2.9: رمز عربي ثابت + عدّاد + آخر أمثلة. قياس فقط.
+    fun noteReject(code: String, example: String) {
+        when (code) {
+            "نبضة ضعيفة" -> rejectImpulse += 1
+            "ارتباط ضعيف" -> rejectCorr += 1
+            "حافة سالبة" -> rejectEdge += 1
+            "قاطع عنقود" -> rejectCluster += 1
+            "حد يومي" -> rejectDaily += 1
+            "بيانات قديمة" -> rejectStale += 1
+            "سيولة/تنفيذ جزئي" -> rejectLiquidity += 1
+            "ظل تعليمي" -> rejectShadow += 1
+            else -> rejectOther += 1
+        }
+        lastRejectExamples = (lastRejectExamples +
+            "${fmtTime(System.currentTimeMillis())} [$code] $example").takeLast(12)
+    }
+
+    fun rejectTotal(): Int = rejectImpulse + rejectCorr + rejectEdge + rejectCluster +
+        rejectDaily + rejectStale + rejectLiquidity + rejectShadow + rejectOther
+
+    fun funnelText(): String {
+        val b = StringBuilder()
+        b.append("سجل الرفض والقمع — قياس حقيقي من المحركات، لا ادعاء\n")
+        b.append("قمع: إشارات ممسوحة ${funnelScanned} ← مرشحون ${funnelCandidates} " +
+            "← اجتازوا العتبات ${funnelPassed} ← منفذون ${funnelExecuted} / " +
+            "مرفوضون ${rejectTotal()}\n")
+        b.append("أسباب الرفض: نبضة ضعيفة ${rejectImpulse}، ارتباط ضعيف ${rejectCorr}، " +
+            "حافة سالبة ${rejectEdge}، قاطع عنقود ${rejectCluster}، حد يومي ${rejectDaily}، " +
+            "بيانات قديمة ${rejectStale}، سيولة/تنفيذ جزئي ${rejectLiquidity}، " +
+            "ظل تعليمي ${rejectShadow}، أخرى ${rejectOther}\n")
+        if (lastRejectExamples.isNotEmpty()) {
+            b.append("آخر أمثلة رفض:\n")
+            for (ex in lastRejectExamples.takeLast(8)) b.append(ex).append("\n")
+        }
+        return b.toString()
+    }
+
+    // بطاقة نتيجة لكل وكيل/منافس من الصفقات المغلقة الفعلية.
+    fun agentResultCards(): List<AgentResult> {
+        fun card(name: String, pnls: List<Double>, fees: Double): AgentResult {
+            val wins = pnls.count { it > 0.0 }
+            val (low, high) = Stats.wilsonInterval(wins, pnls.size)
+            return AgentResult(
+                name = name, trades = pnls.size, wins = wins,
+                losses = pnls.size - wins, closedPnl = pnls.sum(),
+                best = pnls.maxOrNull() ?: 0.0, worst = pnls.minOrNull() ?: 0.0,
+                fees = fees, winLowPct = low, winHighPct = high
+            )
+        }
+        val trend = closed.filter { it.engine == "اتجاه 15د" }
+        val llMain = closed.filter { it.engine != "اتجاه 15د" }
+        return listOf(
+            card("اتجاه 15د — حسابك الرئيسي (ظل منذ v2.8)",
+                trend.map { it.netPnl }, trend.sumOf { it.feesTotal + it.borrowTotal }),
+            card("Lead-Lag — حسابك الرئيسي (ظل تعليمي)",
+                llMain.map { it.netPnl }, llMain.sumOf { it.feesTotal + it.borrowTotal }),
+            card("Lead-Lag — افتراضي بالحلبة فقط",
+                arenaLlClosed.map { it.netPnl },
+                arenaLlClosed.sumOf { it.feesTotal + it.borrowTotal }),
+            card("زخم أسبوعي بطيء — أسابيع مكتملة (عائد%×10\$)",
+                arenaWmWeeklyReturns.map { it * 10.0 }, arenaWmFees),
+            card("سلة العملات السبع — احتفاظ (ربح غير مغلق)",
+                emptyList(), arenaBasketFees),
+            card("نقد بلا تداول", emptyList(), 0.0)
+        )
+    }
+
+    fun ordersText(): String {
+        val b = StringBuilder()
+        b.append("سجل الأوامر — منفذ/جزئي/مرفوض/متخطى مع السبب\n")
+        b.append("مرسلة ${ordersSent}، منفذة/جزئية ${ordersFilled}، " +
+            "مرفوضة ${ordersRejected}، متخطاة ${ordersSkipped}\n")
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        for (o in orders) {
+            b.append(fmt.format(Date(o.sentMs))).append(" #").append(o.id)
+                .append(" ").append(o.side).append(" ").append(o.symbol)
+                .append(" [").append(o.status).append("] مطلوب ")
+                .append(fmtMoney(o.requestedNotional)).append(" منفذ ")
+                .append(fmtMoney(o.filledNotional)).append(" — ").append(o.note).append("\n")
+        }
+        if (orders.isEmpty()) b.append("لا أوامر مسجلة بعد.\n")
+        return b.toString()
+    }
+
+    // أمر متخطى موثق: مرشح اجتاز أو كاد لكن قاطعًا/ظلًا منعه قبل الإرسال.
+    fun recordSkippedOrder(symbol: String, side: String, note: String) {
+        orderSeq += 1
+        val now = System.currentTimeMillis()
+        recordOrder(OrderRecord(orderSeq, symbol, side, "متخطى", 0.0, 0.0,
+            latestPrice(symbol) ?: 0.0, 0.0, 0.0, 0.0, 0.0, now, now, note))
     }
 
     // ملخص فحوص ظل Lead-Lag: سطر واحد كل ساعة على الأكثر (v2.1).
@@ -1254,7 +1383,10 @@ class BrainState(context: Context) {
                 lastTradesText = if (trendTrades.isEmpty()) ""
                 else "آخر صفقات: " + trendTrades.takeLast(3).reversed().joinToString("، ") {
                     "${it.symbol} ${fmtMoney(it.netPnl)} (${it.exitReason})"
-                }
+                },
+                closedPnl = trendTrades.sumOf { it.netPnl },
+                bestTrade = trendTrades.maxOfOrNull { it.netPnl } ?: 0.0,
+                worstTrade = trendTrades.minOfOrNull { it.netPnl } ?: 0.0
             ),
             ArenaRow(
                 id = "leadlag", name = "Lead-Lag — افتراضي بالحلبة",
@@ -1282,7 +1414,10 @@ class BrainState(context: Context) {
                 lastTradesText = if (arenaLlClosed.isEmpty()) ""
                 else "آخر صفقات افتراضية: " + arenaLlClosed.takeLast(3).reversed().joinToString("، ") {
                     "${it.symbol} ${fmtMoney(it.netPnl)} (${it.exitReason})"
-                }
+                },
+                closedPnl = arenaLlClosed.sumOf { it.netPnl },
+                bestTrade = arenaLlClosed.maxOfOrNull { it.netPnl } ?: 0.0,
+                worstTrade = arenaLlClosed.minOfOrNull { it.netPnl } ?: 0.0
             ),
             ArenaRow(
                 id = "basket", name = "سلة العملات السبع",
@@ -1332,7 +1467,10 @@ class BrainState(context: Context) {
                         arenaWmWeeklyReturns.takeLast(4).reversed()
                             .joinToString("، ") { fmtNum(it, 2) + "%" }
                 },
-                tradesLabel = "أسابيع مكتملة"
+                tradesLabel = "أسابيع مكتملة",
+                closedPnl = arenaWmWeeklyReturns.sum() * 10.0,
+                bestTrade = (arenaWmWeeklyReturns.maxOrNull() ?: 0.0) * 10.0,
+                worstTrade = (arenaWmWeeklyReturns.minOrNull() ?: 0.0) * 10.0
             ),
             ArenaRow(
                 id = "cash", name = "نقد بلا تداول",
@@ -1386,6 +1524,7 @@ class BrainState(context: Context) {
     suspend fun refresh() {
         if (!refreshGuard.compareAndSet(false, true)) return
         loading = true
+        val fetchStartMs = System.currentTimeMillis()
         try {
             val fetched = coroutineScope {
                 SYMBOLS.map { sym ->
@@ -1406,6 +1545,7 @@ class BrainState(context: Context) {
                 save()
                 return
             }
+            fetchLatencyMs = System.currentTimeMillis() - fetchStartMs
             noteFetchRecovered()
             val merged = HashMap(candles)
             for ((sym, list) in ok) {
@@ -1584,11 +1724,11 @@ class BrainState(context: Context) {
     }
 
     private fun recordOrder(order: OrderRecord) {
-        orders = (orders + order).takeLast(60)
-        ordersSent += 1
+        orders = (orders + order).takeLast(200)
         when (order.status) {
-            "مرفوض", "منتهٍ" -> ordersRejected += 1
-            else -> ordersFilled += 1
+            "متخطى" -> ordersSkipped += 1
+            "مرفوض", "منتهٍ" -> { ordersSent += 1; ordersRejected += 1 }
+            else -> { ordersSent += 1; ordersFilled += 1 }
         }
     }
 
@@ -1608,6 +1748,12 @@ class BrainState(context: Context) {
         fun reject(note: String): Boolean {
             recordOrder(OrderRecord(orderId, symbol, side, "مرفوض", notionalReq, 0.0,
                 refPrice, 0.0, tick?.spreadBp ?: 0.0, 0.0, 0.0, sentMs, sentMs + latencyMs, note))
+            noteReject(
+                if (note.contains("سيولة") || note.contains("هامش") ||
+                    note.contains("الحد الأدنى") || note.contains("الكمية")
+                ) "سيولة/تنفيذ جزئي" else if (note.contains("لا سعر")) "بيانات قديمة" else "أخرى",
+                "أمر $side $symbol مرفوض: $note"
+            )
             emitLive("المنفّذ الورقي", "أمر $side $symbol مرفوض: $note", "reject")
             log("المنفّذ الورقي", "رُفض أمر $side $symbol (${fmtMoney(notionalReq)}): $note")
             save()
@@ -1654,6 +1800,9 @@ class BrainState(context: Context) {
             marginReserved = if (direction > 0) filled else filled * 0.5,
             lastBorrowMs = now
         )
+        funnelExecuted += 1
+        if (partial) noteReject("سيولة/تنفيذ جزئي",
+            "أمر $side $symbol جزئي ${fmtMoney(filled)} من ${fmtMoney(notionalReq)}: سقف سيولة الشمعة")
         recordOrder(OrderRecord(orderId, symbol, side, if (partial) "جزئي" else "مُنفذ",
             notionalReq, filled, refPrice, execPrice, spreadBp, slipBp, fee,
             sentMs, now, if (partial) "الباقي أُلغي: سقف سيولة 0.5% من الشمعة" else "تنفيذ كامل عند ${if (direction > 0) "ask" else "bid"}"))
@@ -1702,6 +1851,9 @@ class BrainState(context: Context) {
             }
         }
 
+        funnelScanned += signals.size
+        funnelCandidates += scanned
+        funnelPassed += signals.count { refusalFor(it) == null }
         pipelineSummary =
             "الماسح: $scanned فرصة مرشحة (نبضة BTC ${fmtNum(impulse, 1)}bp) ← " +
                 "فاحص المخاطر: $corrPassed اجتازت عتبة الارتباط ← " +
@@ -1719,10 +1871,12 @@ class BrainState(context: Context) {
             val reasonText = refusalReason ?: "لا إشارة اجتازت كل العتبات في هذه الدقيقة."
             val bestSig = signals.maxByOrNull { it.edgeBp }
             when {
-                abs(impulse) < 4.0 -> rejectImpulse += 1
-                bestSig != null && bestSig.corr < corrThreshold -> rejectCorr += 1
-                bestSig != null && bestSig.edgeBp < edgeThresholdBp -> rejectEdge += 1
-                else -> rejectOther += 1
+                abs(impulse) < 4.0 -> noteReject("نبضة ضعيفة", reasonText)
+                bestSig != null && bestSig.corr < corrThreshold ->
+                    noteReject("ارتباط ضعيف", reasonText)
+                bestSig != null && bestSig.edgeBp < edgeThresholdBp ->
+                    noteReject("حافة سالبة", reasonText)
+                else -> noteReject("ظل تعليمي", reasonText)
             }
             // v2.1: سطر الظل المتكرر يُجمّع ساعيًا؛ أي سبب آخر يُسجل كما هو.
             emitLive("وكيل الرفض", reasonText, "reject")
@@ -1798,6 +1952,15 @@ class BrainState(context: Context) {
             // ولا دخول في الحساب الرئيسي أبدًا ما دام المفتاح مطفأ.
             trendShadowChecks += 1
             val candidate = trendSignals.firstOrNull { it.direction != 0 }
+            if (candidate != null) {
+                funnelScanned += 1
+                funnelCandidates += 1
+                noteReject("ظل تعليمي",
+                    "مرشح اتجاه ${candidate.symbol} زخم ${fmtNum(candidate.rocPct, 2)}% لم يُنفذ (ظل)")
+                recordSkippedOrder(candidate.symbol,
+                    if (candidate.direction > 0) "شراء" else "بيع مكشوف",
+                    "متخطى: اتجاه 15د ظل تعليمي منذ v2.8")
+            }
             trendShadowNearest = if (candidate == null) {
                 "لا مرشح اتجاه الآن (فحوص ظل: $trendShadowChecks)."
             } else {
@@ -1807,9 +1970,23 @@ class BrainState(context: Context) {
             }
             return
         }
-        if (killSwitch || dailyHalted || !autoTrade) return
+        if (killSwitch || dailyHalted || !autoTrade) {
+            if (dailyHalted) noteReject("حد يومي", "مرشح اتجاه مُنع: حد الخسارة اليومي 2%")
+            return
+        }
         val block = entryBlockReason()
         if (block != null) {
+            noteReject(
+                if (block.contains("العنقود")) "قاطع عنقود"
+                else if (block.contains("بيانات") || block.contains("انقطاع")) "بيانات قديمة"
+                else "أخرى",
+                "مُنع مركز اتجاه جديد: $block"
+            )
+            trendSignals.firstOrNull { it.direction != 0 }?.let { cand ->
+                recordSkippedOrder(cand.symbol,
+                    if (cand.direction > 0) "شراء" else "بيع مكشوف",
+                    "متخطى بقاطع: $block")
+            }
             logBreaker("قواطع المخاطر", "مُنع مركز اتجاه جديد: $block")
             return
         }
@@ -1831,6 +2008,10 @@ class BrainState(context: Context) {
         val projected = betaExposurePct() +
             kotlin.math.abs(notional * candBeta) / max(1.0, eq) * 100.0
         if (projected > 50.0) {
+            noteReject("قاطع عنقود",
+                "رُفض مركز ${sig.symbol}: تعرض بوزن بيتا ${fmtNum(projected, 0)}% (حد 50%)")
+            recordSkippedOrder(sig.symbol, if (sig.direction > 0) "شراء" else "بيع مكشوف",
+                "متخطى: قاطع عنقود، تعرض بوزن بيتا ${fmtNum(projected, 0)}% (حد 50%)")
             logBreaker(
                 "قاطع العنقود",
                 "رُفض مركز ${sig.symbol}: التعرض بوزن بيتا سيصبح ${fmtNum(projected, 0)}% (حد 50%)."
@@ -2021,6 +2202,10 @@ class BrainState(context: Context) {
         rejectCorr = 0
         rejectEdge = 0
         rejectOther = 0
+        funnelScanned = 0; funnelCandidates = 0; funnelPassed = 0; funnelExecuted = 0
+        rejectCluster = 0; rejectDaily = 0; rejectStale = 0
+        rejectLiquidity = 0; rejectShadow = 0; ordersSkipped = 0
+        lastRejectExamples = emptyList()
         nearestSignal = "لا إشارة قريبة بعد."
         dayKey = todayKey()
         dayStartEquity = 1000.0
@@ -2203,7 +2388,8 @@ class BrainState(context: Context) {
     }
 
     fun exportText(): String {
-        return confidenceText() + "\n" + arenaText() + "\n" + experimentsText() + "\n" + auditText()
+        return confidenceText() + "\n" + funnelText() + "\n" + ordersText() + "\n" +
+            arenaText() + "\n" + experimentsText() + "\n" + auditText()
     }
 
     fun exportCsv(): String {
@@ -2226,7 +2412,7 @@ class BrainState(context: Context) {
 
     fun exportJson(): String {
         val root = JSONObject()
-        root.put("app", "Trading Brain v2.8 shadow trend + weekly momentum arena paper lab")
+        root.put("app", "Trading Brain v2.9 rejection log + funnel + order log paper lab")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("equity", equity())
         root.put("betaExposurePct", betaExposurePct())
@@ -2238,6 +2424,18 @@ class BrainState(context: Context) {
         root.put("ordersSent", ordersSent)
         root.put("ordersFilled", ordersFilled)
         root.put("ordersRejected", ordersRejected)
+        root.put("ordersSkipped", ordersSkipped)
+        root.put("fetchLatencyMs", fetchLatencyMs)
+        val funnel = JSONObject()
+        funnel.put("scanned", funnelScanned); funnel.put("candidates", funnelCandidates)
+        funnel.put("passed", funnelPassed); funnel.put("executed", funnelExecuted)
+        funnel.put("rejected", rejectTotal())
+        funnel.put("rejectImpulse", rejectImpulse); funnel.put("rejectCorr", rejectCorr)
+        funnel.put("rejectEdge", rejectEdge); funnel.put("rejectCluster", rejectCluster)
+        funnel.put("rejectDaily", rejectDaily); funnel.put("rejectStale", rejectStale)
+        funnel.put("rejectLiquidity", rejectLiquidity); funnel.put("rejectShadow", rejectShadow)
+        funnel.put("rejectOther", rejectOther)
+        root.put("funnel", funnel)
         val cards = JSONArray()
         for (card in confidenceCards()) {
             val obj = JSONObject()
@@ -2327,6 +2525,20 @@ class BrainState(context: Context) {
             root.put("rejectCorr", rejectCorr)
             root.put("rejectEdge", rejectEdge)
             root.put("rejectOther", rejectOther)
+            root.put("funnelScanned", funnelScanned)
+            root.put("funnelCandidates", funnelCandidates)
+            root.put("funnelPassed", funnelPassed)
+            root.put("funnelExecuted", funnelExecuted)
+            root.put("rejectCluster", rejectCluster)
+            root.put("rejectDaily", rejectDaily)
+            root.put("rejectStale", rejectStale)
+            root.put("rejectLiquidity", rejectLiquidity)
+            root.put("rejectShadow", rejectShadow)
+            root.put("ordersSkipped", ordersSkipped)
+            root.put("fetchLatencyMs", fetchLatencyMs)
+            val rejExArr = JSONArray()
+            for (ex in lastRejectExamples) rejExArr.put(ex)
+            root.put("lastRejectExamples", rejExArr)
             root.put("nearestSignal", nearestSignal)
             root.put("lastTrendCandleTime", lastTrendCandleTime)
             root.put("peakEquity", peakEquity)
@@ -2520,6 +2732,19 @@ class BrainState(context: Context) {
             rejectCorr = root.optInt("rejectCorr", 0)
             rejectEdge = root.optInt("rejectEdge", 0)
             rejectOther = root.optInt("rejectOther", 0)
+            funnelScanned = root.optInt("funnelScanned", 0)
+            funnelCandidates = root.optInt("funnelCandidates", 0)
+            funnelPassed = root.optInt("funnelPassed", 0)
+            funnelExecuted = root.optInt("funnelExecuted", 0)
+            rejectCluster = root.optInt("rejectCluster", 0)
+            rejectDaily = root.optInt("rejectDaily", 0)
+            rejectStale = root.optInt("rejectStale", 0)
+            rejectLiquidity = root.optInt("rejectLiquidity", 0)
+            rejectShadow = root.optInt("rejectShadow", 0)
+            ordersSkipped = root.optInt("ordersSkipped", 0)
+            fetchLatencyMs = root.optLong("fetchLatencyMs", 0L)
+            val rejExLoad = root.optJSONArray("lastRejectExamples") ?: JSONArray()
+            lastRejectExamples = (0 until rejExLoad.length()).map { rejExLoad.optString(it, "") }
             nearestSignal = root.optString("nearestSignal", "لا إشارة قريبة بعد.")
             lastTrendCandleTime = root.optLong("lastTrendCandleTime", 0L)
             peakEquity = root.optDouble("peakEquity", 1000.0)

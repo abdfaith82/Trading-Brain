@@ -106,7 +106,8 @@ fun MissionControl(
     onOpenSections: () -> Unit,
     onRefresh: () -> Unit,
     onOpenLog: () -> Unit = {},
-    onOpenArena: () -> Unit = {}
+    onOpenArena: () -> Unit = {},
+    onOpenOrders: () -> Unit = {}
 ) {
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
     var exitArmedAt by remember { mutableStateOf(0L) }
@@ -363,6 +364,7 @@ fun MissionControl(
             ZoomButton(text = "−", modifier = Modifier.width(40.dp)) {
                 zoomAround(zoom / 1.4f, viewWpx / 2f, viewHpx / 2f)
             }
+            ZoomButton(text = "الأوامر", modifier = Modifier.width(56.dp)) { onOpenOrders() }
             ZoomButton(text = "إعادة", modifier = Modifier.width(56.dp)) {
                 zoom = 1f
                 offsetX = 0f
@@ -438,7 +440,7 @@ private fun BoardContent(
             .padding(5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        TopBar(state = state, pulseValue = pulseValue, modifier = Modifier.weight(0.06f))
+        TopBar(state = state, pulseValue = pulseValue, sessionSec = sessionSec, modifier = Modifier.weight(0.06f))
         OpsTape(state = state, modifier = Modifier.weight(0.09f), compact = compact)
         Row(
             modifier = Modifier
@@ -511,7 +513,7 @@ private fun BoardContent(
 }
 
 @Composable
-private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Modifier) {
+private fun TopBar(state: BrainState, pulseValue: Float, sessionSec: Long = 0L, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -557,7 +559,9 @@ private fun TopBar(state: BrainState, pulseValue: Float, modifier: Modifier = Mo
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "فحوص ${state.checksCount} • أوامر ${state.ordersSent} • v2.8 • ${fmtTime(state.lastUpdate)}",
+                text = "⏱${sessionSec / 3600L}:${fmtNum(((sessionSec % 3600L) / 60L).toDouble(), 0).padStart(2, '0')}:${fmtNum((sessionSec % 60L).toDouble(), 0).padStart(2, '0')} • " +
+                    "جلب ${state.fetchLatencyMs}ms • مسح ${state.funnelScanned} • " +
+                    "v2.9 • ${fmtTime(state.lastUpdate)}",
                 fontSize = 9.sp, lineHeight = 11.sp, fontFamily = FontFamily.Monospace,
                 color = McMuted, maxLines = 1
             )
@@ -1073,7 +1077,9 @@ private fun ChecksCard(state: BrainState, modifier: Modifier = Modifier) {
             }
         }
         Text(
-            text = "الارتباط والحافة ظل للشرح فقط، لا يفتحان صفقات.",
+            text = "قمع الرفض: ممسوح ${state.funnelScanned} ← مرشح ${state.funnelCandidates} " +
+                "← مجتاز ${state.funnelPassed} ← منفذ ${state.funnelExecuted} / مرفوض ${state.rejectTotal()} " +
+                "(حافة ${state.rejectEdge}، ارتباط ${state.rejectCorr}، نبضة ${state.rejectImpulse})",
             fontSize = 8.sp, lineHeight = 10.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = McMuted
         )
@@ -1287,7 +1293,7 @@ private fun ConfidenceMini(state: BrainState, modifier: Modifier = Modifier, com
 @Composable
 private fun LogStrip(state: BrainState, modifier: Modifier = Modifier, onOpenLog: () -> Unit = {}, compact: Boolean = false) {
     McCardBox(
-        title = "سجل القرارات — المس للسجل الكامل ⏫⏬",
+        title = "سجل القرارات والرفض — المس للكامل ⏫⏬",
         modifier = modifier,
         onClick = onOpenLog
     ) {
@@ -1295,7 +1301,13 @@ private fun LogStrip(state: BrainState, modifier: Modifier = Modifier, onOpenLog
             Text(text = "بانتظار أول قرار…", fontSize = 10.sp, color = McMuted)
             return@McCardBox
         }
-        for (entry in state.audit.takeLast(if (compact) 2 else 3).reversed()) {
+        Text(
+            text = state.lastRejectExamples.lastOrNull()
+                ?: "لا رفض مصنف بعد — يبدأ العد مع أول فحص v2.9.",
+            fontSize = 9.sp, lineHeight = 11.sp, color = McRed,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        for (entry in state.audit.takeLast(if (compact) 1 else 2).reversed()) {
             Text(
                 text = "${fmtTime(entry.time)} [${entry.agent}] ${entry.text}",
                 fontSize = 9.sp, lineHeight = 11.sp,

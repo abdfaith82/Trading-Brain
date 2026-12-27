@@ -99,7 +99,10 @@ data class ArenaRow(
     val history: List<Double>,
     val openText: String,
     val lastTradesText: String,
-    val tradesLabel: String = "صفقات مغلقة"
+    val tradesLabel: String = "صفقات مغلقة",
+    val closedPnl: Double = 0.0,
+    val bestTrade: Double = 0.0,
+    val worstTrade: Double = 0.0
 )
 
 fun arenaColor(id: String): Color = when (id) {
@@ -310,6 +313,13 @@ fun ArenaScreen(state: BrainState, onBack: () -> Unit) {
                         } else {
                             "لا صفقات مغلقة تُقاس عليها نسبة فوز (مرجع احتفاظ/نقد)."
                         },
+                        fontSize = 12.sp,
+                        color = Color(0xFFE5EDF7)
+                    )
+                    Text(
+                        text = "بطاقة نتيجة: ربح مغلق ${fmtMoney(row.closedPnl)} — " +
+                            "أفضل صفقة ${fmtMoney(row.bestTrade)} — أسوأ صفقة ${fmtMoney(row.worstTrade)} — " +
+                            "فوز/خسارة ${row.wins}/${row.trades - row.wins}",
                         fontSize = 12.sp,
                         color = Color(0xFFE5EDF7)
                     )
